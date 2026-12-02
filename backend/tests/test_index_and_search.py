@@ -50,6 +50,13 @@ def test_incremental_add_modify_move_delete_and_fts_consistency(vault):
     moved.unlink()
     vault.scan(source_id)
     assert vault.search("updated")["total"] == 0
+    with vault.client.app.state.db.read() as conn:
+        assert (
+            conn.scalar(
+                text("SELECT count(*) FROM assets_fts WHERE asset_id = :id"), {"id": original_id}
+            )
+            == 0
+        )
     deletion = vault.client.delete(f"{API}/sources/{source_id}", headers=vault.csrf)
     assert deletion.status_code == 204 and new.exists()
     with vault.client.app.state.db.read() as conn:
@@ -102,6 +109,9 @@ def test_short_query_and_safe_snippets(indexed_search):
     for query in ("C++", "a+b", '"Python" OR (something*)', "notfoundterm", '"'):
         assert indexed_search.search(query)["query"] == query
     assert indexed_search.search("notfoundterm")["total"] == 0
+    punctuation = indexed_search.search("*():")
+    assert punctuation["total"] == 0 and punctuation["items"] == punctuation["tokens"] == []
+    assert punctuation["fallback_used"] is False
     assert indexed_search.search("Python", page=99)["fallback_used"] is False
     assert indexed_search.client.get(f"{API}/search", params={"q": " "}).status_code == 422
 

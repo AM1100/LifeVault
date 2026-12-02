@@ -11,8 +11,9 @@ from starlette.middleware.cors import CORSMiddleware
 
 from app.api.v1 import assets, auth, jobs, search, settings, sources, system, tags
 from app.core.auth import SESSION_COOKIE, Auth
-from app.core.config import VERSION, Config
+from app.core.config import VERSION, Config, is_loopback
 from app.core.errors import ApiError
+from app.core.middleware import SecurityHeadersMiddleware
 from app.core.path_guard import PathGuard
 from app.database.engine import Database
 from app.indexer.runner import JobRunner
@@ -64,6 +65,11 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        if not config.cookie_secure and not is_loopback(config.bind_host):
+            logger.warning(
+                "Secure cookies are disabled for a non-loopback bind. "
+                "Use HTTPS and set LIFEVAULT_COOKIE_SECURE=true."
+            )
         db = Database(config.db_path)
         guard = PathGuard(config)
         try:
@@ -149,9 +155,6 @@ def create_app(config: Config | None = None) -> FastAPI:
             response = response_for(
                 ApiError(500, "INTERNAL_ERROR", "The request could not be completed.")
             )
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "SAMEORIGIN"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         if protected or (method, path) == ("POST", f"{PREFIX}/auth/login"):
             response.headers["Cache-Control"] = "no-store"
         return response
@@ -164,6 +167,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
             allow_headers=["Content-Type", "X-CSRF-Token", "Range"],
         )
+
+    app.add_middleware(SecurityHeadersMiddleware, api_prefix=PREFIX)
 
     for module in (system, auth, sources, assets, search, tags, jobs, settings):
         app.include_router(module.router, prefix=PREFIX)

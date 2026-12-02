@@ -1,5 +1,7 @@
 import os
+import sys
 from dataclasses import dataclass
+from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 
 VERSION = "0.1.0"
@@ -23,6 +25,33 @@ def positive_int(name: str, default: int) -> int:
     return value
 
 
+def bind_host_from_env() -> str:
+    host = os.getenv("UVICORN_HOST", os.getenv("LIFEVAULT_HOST", "127.0.0.1"))
+    # The standard Uvicorn command may override the configured bind address.
+    executable = Path(sys.argv[0]) if sys.argv else Path()
+    if executable.name == "uvicorn" or (
+        executable.name == "__main__.py" and executable.parent.name == "uvicorn"
+    ):
+        for index, argument in enumerate(sys.argv[1:], start=1):
+            if argument == "--host" and index + 1 < len(sys.argv):
+                host = sys.argv[index + 1]
+            elif argument.startswith("--host="):
+                host = argument.partition("=")[2]
+    return host
+
+
+def is_loopback(host: str) -> bool:
+    if host.rstrip(".").casefold() == "localhost":
+        return True
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(address, IPv6Address) and address.ipv4_mapped:
+        return address.ipv4_mapped.is_loopback
+    return address.is_loopback
+
+
 @dataclass(frozen=True)
 class Config:
     db_path: Path
@@ -37,10 +66,12 @@ class Config:
     parse_timeout_seconds: int = 15
     cors_origins: tuple[str, ...] = ()
     development: bool = True
+    bind_host: str = "127.0.0.1"
 
     @classmethod
     def from_env(cls) -> "Config":
         data_dir = Path(os.getenv("LIFEVAULT_DATA_DIR", "./data"))
+        environment = os.getenv("LIFEVAULT_ENV", "development")
         return cls(
             db_path=Path(os.getenv("LIFEVAULT_DB_PATH", str(data_dir / "lifevault.db"))),
             thumbnail_dir=Path(os.getenv("LIFEVAULT_THUMBNAIL_DIR", str(data_dir / "thumbnails"))),
@@ -52,7 +83,7 @@ class Config:
             ),
             admin_username=os.getenv("LIFEVAULT_ADMIN_USERNAME", "admin"),
             admin_password=os.getenv("LIFEVAULT_ADMIN_PASSWORD") or None,
-            cookie_secure=env_bool("LIFEVAULT_COOKIE_SECURE", False),
+            cookie_secure=env_bool("LIFEVAULT_COOKIE_SECURE", environment == "production"),
             session_ttl_hours=positive_int("LIFEVAULT_SESSION_TTL_HOURS", 168),
             max_file_size_mb=positive_int("LIFEVAULT_MAX_FILE_SIZE_MB", 50),
             parse_timeout_seconds=positive_int("LIFEVAULT_PARSE_TIMEOUT_SECONDS", 15),
@@ -61,7 +92,8 @@ class Config:
                 for value in os.getenv("LIFEVAULT_CORS_ORIGINS", "").split(",")
                 if value.strip() and value.strip() != "*"
             ),
-            development=os.getenv("LIFEVAULT_ENV", "development") == "development",
+            development=environment == "development",
+            bind_host=bind_host_from_env(),
         )
 
     @property

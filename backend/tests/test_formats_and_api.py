@@ -239,3 +239,37 @@ def test_sqlite_pragmas_and_migration(vault):
                 "SELECT sql FROM sqlite_master WHERE name = 'assets_fts'",
             )
         )
+
+
+def test_disposition_sanitizes_original_name_for_download_and_inline_preview(vault):
+    from urllib.parse import unquote
+
+    filename = '测试"\r\nInjected: 1.pdf'
+    original = vault.root / filename
+    pdf_image_or_text(original, ["Safe PDF"])
+    vault.scan(vault.register())
+    item = vault.assets()[0]
+    for route, kind in (("preview", "inline"), ("download", "attachment")):
+        response = vault.client.get(f"{API}/assets/{item['id']}/{route}")
+        assert response.status_code == 200 and response.content == original.read_bytes()
+        header = response.headers["content-disposition"]
+        assert header.startswith(f'{kind}; filename="__')
+        assert "\r" not in header and "\n" not in header
+        fallback, extended = header.split("; filename*=UTF-8''", maxsplit=1)
+        assert fallback.count('"') == 2
+        assert unquote(extended) == "测试___Injected: 1.pdf"
+        assert "injected" not in response.headers
+        assert response.headers["x-frame-options"] == "SAMEORIGIN"
+        assert "frame-ancestors 'self'" in response.headers["content-security-policy"]
+
+
+def test_page_limit_applies_to_assets_search_and_jobs(vault):
+    for route, params in (("assets", {}), ("search", {"q": "example"}), ("jobs", {})):
+        for page, status in ((1_000, 200), (1_001, 422), (1_000_000, 422)):
+            response = vault.client.get(
+                f"{API}/{route}",
+                params={**params, "page": page, "page_size": 100},
+            )
+            assert response.status_code == status
+            if status == 422:
+                assert response.json()["error"]["details"]["fields"] == ["page"]

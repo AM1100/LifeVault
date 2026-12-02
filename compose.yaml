@@ -10,7 +10,8 @@ services:
     restart: unless-stopped
     user: "${LIFEVAULT_UID:-1000}:${LIFEVAULT_GID:-1000}"
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       LIFEVAULT_HOST: "0.0.0.0"
       LIFEVAULT_PORT: "8000"

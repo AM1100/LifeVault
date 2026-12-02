@@ -76,10 +76,11 @@ class FileStream(StreamingResponse):
 
 
 def disposition(name: str, inline: bool) -> str:
-    ascii_name = "".join(
-        char if char.isascii() and (char.isalnum() or char in " ._-") else "_" for char in name
-    )
-    return f"{'inline' if inline else 'attachment'}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name, safe='')}"
+    safe_name = re.sub(r'[\x00-\x1f\x7f"\\/]', "_", name)
+    ascii_name = re.sub(r"[^A-Za-z0-9 ._-]", "_", safe_name)
+    kind = "inline" if inline else "attachment"
+    encoded = quote(safe_name, safe="")
+    return f"{kind}; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded}"
 
 
 def open_original(conn, guard, asset):

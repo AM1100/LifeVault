@@ -1,9 +1,11 @@
 import hashlib
 from dataclasses import replace
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from app.core.config import Config
 from app.main import create_app
 from app.models.tables import sessions, users
 from tests.conftest import API, PASSWORD
@@ -191,3 +193,78 @@ def test_registry_root_replacement_is_refused(vault, tmp_path):
     vault.root.rename(tmp_path / "old-vault")
     vault.root.symlink_to(tmp_path / "old-vault", target_is_directory=True)
     assert vault.client.get(f"{API}/assets/{asset}/download").status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("environment", "override", "host", "secure", "warns"),
+    [
+        ("production", None, "0.0.0.0", True, False),
+        ("production", "false", "0.0.0.0", False, True),
+        ("development", "true", "0.0.0.0", True, False),
+        ("development", None, "::1", False, False),
+    ],
+)
+def test_secure_cookie_defaults_and_bind_warning(
+    config, monkeypatch, caplog, environment, override, host, secure, warns
+):
+    monkeypatch.setenv("LIFEVAULT_ENV", environment)
+    monkeypatch.setenv("LIFEVAULT_HOST", host)
+    monkeypatch.delenv("UVICORN_HOST", raising=False)
+    monkeypatch.delenv("LIFEVAULT_COOKIE_SECURE", raising=False)
+    if override is not None:
+        monkeypatch.setenv("LIFEVAULT_COOKIE_SECURE", override)
+    settings = Config.from_env()
+    assert settings.cookie_secure is secure
+    assert settings.bind_host == host
+    settings = replace(
+        config,
+        cookie_secure=settings.cookie_secure,
+        bind_host=settings.bind_host,
+    )
+    with TestClient(create_app(settings), base_url="https://testserver") as client:
+        response = client.post(
+            f"{API}/auth/login", json={"username": "admin", "password": PASSWORD}
+        )
+        assert response.status_code == 200
+        assert all(
+            ("; Secure" in cookie) is secure for cookie in response.headers.get_list("set-cookie")
+        )
+    assert ("Secure cookies are disabled for a non-loopback bind." in caplog.text) is warns
+
+
+@pytest.mark.parametrize("args", [("--host", "0.0.0.0"), ("--host=0.0.0.0",)])
+def test_uvicorn_cli_host_overrides_configuration(monkeypatch, args):
+    import sys
+
+    monkeypatch.setenv("LIFEVAULT_HOST", "127.0.0.1")
+    monkeypatch.setattr(sys, "argv", ["/app/.venv/bin/uvicorn", "app.main:app", *args])
+    assert Config.from_env().bind_host == "0.0.0.0"
+
+
+def test_headers_on_cors_errors_and_documentation(config):
+    with TestClient(create_app(replace(config, cors_origins=("http://localhost:5173",)))) as client:
+        origin = "http://localhost:5173"
+        preflight = client.options(
+            f"{API}/search",
+            headers={"Origin": origin, "Access-Control-Request-Method": "GET"},
+        )
+        rejected_preflight = client.options(
+            f"{API}/search",
+            headers={"Origin": "http://example.invalid", "Access-Control-Request-Method": "GET"},
+        )
+        unauthorized = client.get(f"{API}/search", headers={"Origin": origin})
+        assert unauthorized.headers["access-control-allow-origin"] == origin
+        for response, expected in (
+            (preflight, 200),
+            (rejected_preflight, 400),
+            (unauthorized, 401),
+        ):
+            assert response.status_code == expected
+            assert response.headers["x-content-type-options"] == "nosniff"
+            assert response.headers["x-frame-options"] == "SAMEORIGIN"
+            assert response.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+            csp = response.headers["content-security-policy"]
+            assert "default-src 'none'" in csp and "frame-ancestors 'self'" in csp
+        docs = client.get("/docs")
+        assert docs.status_code == 200 and docs.headers["x-content-type-options"] == "nosniff"
+        assert "content-security-policy" not in docs.headers
