@@ -1,0 +1,30 @@
+import json
+
+from sqlalchemy import select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+from app.database.engine import utcnow
+from app.models.tables import settings
+
+DEFAULTS = {"theme": "dark", "default_view_mode": "list", "exclude_patterns_global": []}
+
+
+def preferences(conn) -> dict:
+    return {
+        **DEFAULTS,
+        **{
+            key: json.loads(value)
+            for key, value in conn.execute(select(settings.c.key, settings.c.value_json))
+            if key in DEFAULTS
+        },
+    }
+
+
+def save(conn, updates: dict) -> None:
+    for key, value in updates.items():
+        values = {"value_json": json.dumps(value, ensure_ascii=False), "updated_at": utcnow()}
+        conn.execute(
+            sqlite_insert(settings)
+            .values(key=key, **values)
+            .on_conflict_do_update(index_elements=["key"], set_=values),
+        )

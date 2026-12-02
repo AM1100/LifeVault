@@ -1,0 +1,164 @@
+import json
+from collections import defaultdict
+from pathlib import Path
+
+from sqlalchemy import bindparam, delete, func, insert, select, text, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+from app.core.errors import missing
+from app.database.engine import timestamp
+from app.models.tables import asset_contents, asset_tags, assets, data_sources, tags
+
+
+def asset_query():
+    return select(assets).join(data_sources).where(data_sources.c.enabled.is_(True))
+
+
+def asset_row(conn, asset_id: str):
+    row = conn.execute(asset_query().where(assets.c.id == asset_id)).mappings().first()
+    if row is None:
+        raise missing("asset")
+    return row
+
+
+def filters(
+    category: str | None,
+    file_type: str | None,
+    source_id: str | None,
+    tag_ids: str,
+) -> list:
+    result = [data_sources.c.enabled.is_(True)]
+    if category:
+        result.append(assets.c.category == category)
+    if file_type:
+        normalized = file_type.casefold()
+        result.append(
+            assets.c.mime_type == normalized
+            if "/" in normalized
+            else assets.c.extension == "." + normalized.lstrip(".")
+        )
+    if source_id:
+        result.append(assets.c.source_id == source_id)
+    ids = set(tag_id.strip() for tag_id in tag_ids.split(",") if tag_id.strip())
+    if ids:
+        tagged = (
+            select(asset_tags.c.asset_id)
+            .where(
+                asset_tags.c.tag_id.in_(ids),
+            )
+            .group_by(asset_tags.c.asset_id)
+            .having(func.count() == len(ids))
+        )
+        result.append(assets.c.id.in_(tagged))
+    return result
+
+
+def summary(row, assigned: list[dict]) -> dict:
+    return {
+        **{
+            key: row[key]
+            for key in (
+                "id",
+                "source_id",
+                "filename",
+                "relative_path",
+                "directory",
+                "extension",
+                "mime_type",
+                "category",
+                "size_bytes",
+                "sha256",
+                "index_status",
+                "extraction_status",
+            )
+        },
+        "modified_at": timestamp(row["modified_at"]),
+        "has_thumbnail": row["thumbnail_path"] is not None,
+        "tags": assigned,
+    }
+
+
+def summaries(conn, rows) -> list[dict]:
+    grouped = defaultdict(list)
+    if rows:
+        query = (
+            select(
+                asset_tags.c.asset_id,
+                tags.c.id,
+                tags.c.name,
+                tags.c.color,
+            )
+            .join(tags)
+            .where(asset_tags.c.asset_id.in_([row["id"] for row in rows]))
+        )
+        for asset_id, tag_id, name, color in conn.execute(query.order_by(tags.c.name, tags.c.id)):
+            grouped[asset_id].append({"id": tag_id, "name": name, "color": color})
+    return [summary(row, grouped[row["id"]]) for row in rows]
+
+
+def paginate(query, conn, page: int, size: int):
+    total = conn.scalar(select(func.count()).select_from(query.order_by(None).subquery()))
+    items = conn.execute(query.offset((page - 1) * size).limit(size)).mappings().all()
+    return items, total
+
+
+def page_response(items: list, total: int, page: int, size: int):
+    return {"items": items, "total": total, "page": page, "page_size": size}
+
+
+def put_indexed_asset(conn, previous, values: dict, extraction, segmented: dict) -> None:
+    if previous:
+        conn.execute(update(assets).where(assets.c.id == values["id"]).values(**values))
+    else:
+        conn.execute(insert(assets).values(**values))
+    body = {
+        "asset_id": values["id"],
+        "raw_text": extraction.text,
+        "segmented_text": segmented["content_seg"],
+        "pages_json": json.dumps(extraction.pages, ensure_ascii=False)
+        if extraction.pages
+        else None,
+        "char_count": len(extraction.text),
+        "updated_at": values["updated_at"],
+    }
+    stmt = sqlite_insert(asset_contents).values(**body)
+    conn.execute(stmt.on_conflict_do_update(index_elements=["asset_id"], set_=body))
+    if previous:
+        conn.execute(text("DELETE FROM assets_fts WHERE asset_id = :id"), {"id": values["id"]})
+    conn.execute(
+        text(
+            "INSERT INTO assets_fts(asset_id, filename_seg, path_seg, content_seg) "
+            "VALUES (:asset_id, :filename_seg, :path_seg, :content_seg)",
+        ),
+        {"asset_id": values["id"], **segmented},
+    )
+
+
+def remove_assets(conn, ids: list[str]) -> None:
+    for offset in range(0, len(ids), 500):
+        batch = ids[offset : offset + 500]
+        conn.execute(
+            text("DELETE FROM assets_fts WHERE asset_id IN :ids").bindparams(
+                bindparam("ids", expanding=True),
+            ),
+            {"ids": batch},
+        )
+        conn.execute(delete(assets).where(assets.c.id.in_(batch)))
+
+
+def clear_source_search_index(conn, source_id: str) -> None:
+    conn.execute(
+        text(
+            "DELETE FROM assets_fts WHERE asset_id IN (SELECT id FROM assets WHERE source_id = :id)"
+        ),
+        {"id": source_id},
+    )
+
+
+def utf8_filename(relative: str) -> tuple[str, str, str]:
+    path = Path(relative)
+    return (
+        path.name,
+        "" if path.parent == Path(".") else path.parent.as_posix(),
+        path.suffix.lower(),
+    )

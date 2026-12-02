@@ -1,0 +1,72 @@
+# LifeVault v0.1.0 — Production Docker Compose (Tuned for Debian 12 / i3-8140U / 8GB RAM / 128GB SSD)
+# Completely isolated from Emanon and other host services.
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: lifevault-backend
+    restart: unless-stopped
+    user: "${LIFEVAULT_UID:-1000}:${LIFEVAULT_GID:-1000}"
+    env_file:
+      - .env
+    environment:
+      LIFEVAULT_HOST: "0.0.0.0"
+      LIFEVAULT_PORT: "8000"
+      LIFEVAULT_DATA_DIR: "/app/data"
+      LIFEVAULT_DB_PATH: "/app/data/lifevault.db"
+      LIFEVAULT_THUMBNAIL_DIR: "/app/data/thumbnails"
+      LIFEVAULT_ALLOWED_ROOTS: "/vault"
+      LIFEVAULT_INDEX_MAX_WORKERS: "1"
+    volumes:
+      - lifevault_data:/app/data
+      # Mount original user asset directory strictly READ-ONLY (:ro)
+      - "${LIFEVAULT_HOST_ASSETS_DIR:-./sample-vault}:/vault:ro"
+    mem_limit: 1024m
+    cpus: "1.5"
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - lifevault-net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: lifevault-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${LIFEVAULT_WEB_PORT:-5173}:8080"
+    mem_limit: 128m
+    cpus: "0.5"
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - lifevault-net
+
+volumes:
+  lifevault_data:
+
+networks:
+  lifevault-net:
+    driver: bridge

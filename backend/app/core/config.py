@@ -1,0 +1,69 @@
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+VERSION = "0.1.0"
+
+
+def env_bool(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    if value.lower() in {"true", "1", "yes"}:
+        return True
+    if value.lower() in {"false", "0", "no"}:
+        return False
+    raise ValueError(f"Invalid boolean for {name}")
+
+
+def positive_int(name: str, default: int) -> int:
+    value = int(os.getenv(name, str(default)))
+    if value < 1:
+        raise ValueError(f"{name} must be positive")
+    return value
+
+
+@dataclass(frozen=True)
+class Config:
+    db_path: Path
+    thumbnail_dir: Path
+    allowed_roots: tuple[Path, ...] = ()
+    data_dir: Path | None = None
+    admin_username: str = "admin"
+    admin_password: str | None = None
+    cookie_secure: bool = False
+    session_ttl_hours: int = 168
+    max_file_size_mb: int = 50
+    parse_timeout_seconds: int = 15
+    cors_origins: tuple[str, ...] = ()
+    development: bool = True
+
+    @classmethod
+    def from_env(cls) -> "Config":
+        data_dir = Path(os.getenv("LIFEVAULT_DATA_DIR", "./data"))
+        return cls(
+            db_path=Path(os.getenv("LIFEVAULT_DB_PATH", str(data_dir / "lifevault.db"))),
+            thumbnail_dir=Path(os.getenv("LIFEVAULT_THUMBNAIL_DIR", str(data_dir / "thumbnails"))),
+            data_dir=data_dir,
+            allowed_roots=tuple(
+                Path(root)
+                for root in os.getenv("LIFEVAULT_ALLOWED_ROOTS", "").split(os.pathsep)
+                if root
+            ),
+            admin_username=os.getenv("LIFEVAULT_ADMIN_USERNAME", "admin"),
+            admin_password=os.getenv("LIFEVAULT_ADMIN_PASSWORD") or None,
+            cookie_secure=env_bool("LIFEVAULT_COOKIE_SECURE", False),
+            session_ttl_hours=positive_int("LIFEVAULT_SESSION_TTL_HOURS", 168),
+            max_file_size_mb=positive_int("LIFEVAULT_MAX_FILE_SIZE_MB", 50),
+            parse_timeout_seconds=positive_int("LIFEVAULT_PARSE_TIMEOUT_SECONDS", 15),
+            cors_origins=tuple(
+                value.strip()
+                for value in os.getenv("LIFEVAULT_CORS_ORIGINS", "").split(",")
+                if value.strip() and value.strip() != "*"
+            ),
+            development=os.getenv("LIFEVAULT_ENV", "development") == "development",
+        )
+
+    @property
+    def max_bytes(self) -> int:
+        return self.max_file_size_mb * 1024 * 1024

@@ -1,0 +1,282 @@
+import os
+import stat
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from errno import ENOENT
+from fnmatch import fnmatchcase
+from pathlib import Path
+from typing import BinaryIO
+
+from app.core.config import Config
+from app.core.errors import ApiError
+
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+
+SENSITIVE_DIRECTORIES = {
+    ".git",
+    ".ssh",
+    ".gnupg",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".cache",
+    "cache",
+    ".mozilla",
+    ".thunderbird",
+}
+SENSITIVE_PROFILES = {
+    (".config", "google-chrome"),
+    (".config", "chromium"),
+    (".config", "brave-browser"),
+    (".config", "microsoft-edge"),
+    (".config", "vivaldi"),
+}
+SENSITIVE_FILENAMES = (
+    ".env",
+    ".env.*",
+    "id_rsa*",
+    "id_ed25519*",
+    "id_ecdsa*",
+    "id_dsa*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.kdbx",
+    "*credentials*",
+    "*secret*",
+    "*token*.json",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+)
+
+
+def excluded(path: Path, patterns: Sequence[str]) -> bool:
+    if not patterns:
+        return False
+    return any(
+        fnmatchcase(parent.as_posix(), pattern) or fnmatchcase(parent.name, pattern)
+        for parent in (path, *path.parents)
+        if parent != Path(".")
+        for pattern in patterns
+    )
+
+
+def sensitive(path: Path) -> bool:
+    parts = tuple(part.casefold() for part in path.parts)
+    return (
+        any(part in SENSITIVE_DIRECTORIES for part in parts)
+        or any(pair in SENSITIVE_PROFILES for pair in zip(parts, parts[1:], strict=False))
+        or any(fnmatchcase(part, pattern) for part in parts for pattern in SENSITIVE_FILENAMES)
+    )
+
+
+def normalized(path: str | Path) -> Path:
+    raw = os.fspath(path)
+    parsed = Path(raw)
+    if not raw or "\x00" in raw or ".." in parsed.parts:
+        raise ApiError(400, "INVALID_PATH", "Path contains an invalid component.")
+    return parsed
+
+
+@contextmanager
+def parent_fd(path: Path) -> Iterator[tuple[int, str]]:
+    fd = os.open("/", DIRECTORY_FLAGS)
+    try:
+        for part in path.parts[1:-1]:
+            next_fd = os.open(part, DIRECTORY_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        yield fd, path.name or "."
+    finally:
+        os.close(fd)
+
+
+class PathGuard:
+    def __init__(self, config: Config):
+        roots = [normalized(root) for root in config.allowed_roots]
+        if any(not root.is_absolute() for root in roots):
+            raise ValueError("LIFEVAULT_ALLOWED_ROOTS requires absolute paths")
+        self.allowed_roots = tuple(
+            dict.fromkeys(path.resolve() for path in roots if not sensitive(path))
+        )
+        self.lexical_roots = (*self.allowed_roots, *(path for path in roots if not sensitive(path)))
+        data_dir = config.data_dir
+        self.private_dirs = (
+            (config.thumbnail_dir.resolve(), data_dir.resolve())
+            if data_dir
+            else (config.thumbnail_dir.resolve(),)
+        )
+        self.cache_root = config.thumbnail_dir.resolve()
+        db_path = config.db_path.resolve()
+        self.private_paths = {
+            Path(f"{db_path}{suffix}") for suffix in ("", "-wal", "-shm", "-journal")
+        }
+
+    @staticmethod
+    def canonical(path: Path) -> Path:
+        try:
+            return Path(os.path.realpath(path, strict=True))
+        except (OSError, ValueError) as exc:
+            raise ApiError(404, "PATH_UNAVAILABLE", "Path is missing or unreadable.") from exc
+
+    def check(self, path: Path, *, registration: bool = False) -> None:
+        roots = self.lexical_roots if registration else self.allowed_roots
+        if not any(path.is_relative_to(root) for root in roots):
+            raise ApiError(
+                403,
+                "PATH_OUTSIDE_ALLOWLIST",
+                "Requested path is outside authorized data source roots.",
+            )
+        if (
+            sensitive(path)
+            or path in self.private_paths
+            or any(path.is_relative_to(root) for root in self.private_dirs)
+        ):
+            raise ApiError(403, "PATH_EXCLUDED", "Requested path is excluded.")
+
+    def source(self, raw: str | Path, *, registered: bool = False) -> Path:
+        path = normalized(raw)
+        if not path.is_absolute():
+            raise ApiError(400, "INVALID_PATH", "Data source paths must be absolute.")
+        self.check(path, registration=not registered)
+        canonical = self.canonical(path)
+        self.check(canonical)
+        if registered and canonical != path:
+            raise ApiError(403, "SOURCE_ROOT_CHANGED", "The registered source path has changed.")
+        try:
+            with parent_fd(canonical) as (fd, name):
+                directory = os.open(name, DIRECTORY_FLAGS, dir_fd=fd)
+                os.close(directory)
+        except NotADirectoryError as exc:
+            raise ApiError(400, "NOT_A_DIRECTORY", "Data source path must be a directory.") from exc
+        except OSError as exc:
+            raise ApiError(404, "PATH_UNAVAILABLE", "Path is missing or unreadable.") from exc
+        return canonical
+
+    def target(self, root: Path, relative: str | Path, patterns: Sequence[str]) -> Path:
+        relative = normalized(relative)
+        if relative.is_absolute() or relative == Path("."):
+            raise ApiError(400, "INVALID_PATH", "Asset path must be relative to its source.")
+        if excluded(relative, patterns):
+            raise ApiError(403, "PATH_EXCLUDED", "Requested path is excluded.")
+        lexical = root / relative
+        self.check(lexical)
+        canonical = self.canonical(lexical)
+        if not canonical.is_relative_to(root):
+            raise ApiError(403, "PATH_OUTSIDE_SOURCE", "Requested path is outside the source.")
+        self.check(canonical)
+        if excluded(canonical.relative_to(root), patterns):
+            raise ApiError(403, "PATH_EXCLUDED", "Requested path is excluded.")
+        return canonical
+
+    def info(self, root: Path, relative: str | Path, patterns: Sequence[str]) -> os.stat_result:
+        target = self.target(root, relative, patterns)
+        try:
+            with parent_fd(target) as (fd, name):
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except OSError as exc:
+            raise ApiError(404, "PATH_UNAVAILABLE", "Path is missing or unreadable.") from exc
+        if not stat.S_ISREG(info.st_mode):
+            raise ApiError(404, "NOT_A_FILE", "Requested path is not a regular file.")
+        return info
+
+    @staticmethod
+    def open_regular(target: Path) -> BinaryIO:
+        try:
+            with parent_fd(target) as (fd, name):
+                file_fd = os.open(name, FILE_FLAGS, dir_fd=fd)
+            try:
+                if stat.S_ISREG(os.fstat(file_fd).st_mode):
+                    return os.fdopen(file_fd, "rb")
+            except BaseException:
+                os.close(file_fd)
+                raise
+            os.close(file_fd)
+        except OSError as exc:
+            raise ApiError(404, "PATH_UNAVAILABLE", "Path is missing or unreadable.") from exc
+        raise ApiError(404, "NOT_A_FILE", "Requested path is not a regular file.")
+
+    def open_asset(self, root: Path, relative: str | Path, patterns: Sequence[str]) -> BinaryIO:
+        return self.open_regular(self.target(root, relative, patterns))
+
+    def open_thumbnail(self, name: str) -> BinaryIO:
+        if Path(name).name != name or Path(name).suffix not in {".webp", ".png"}:
+            raise ApiError(404, "THUMBNAIL_NOT_FOUND", "Thumbnail not found.")
+        return self.open_regular(self.cache_root / name)
+
+    @staticmethod
+    @contextmanager
+    def list_directory(target: Path):
+        with parent_fd(target) as (fd, name):
+            directory_fd = os.open(name, DIRECTORY_FLAGS, dir_fd=fd)
+        try:
+            with os.scandir(directory_fd) as entries:
+                yield entries
+        finally:
+            os.close(directory_fd)
+
+    def walk(
+        self,
+        root: Path,
+        patterns: Sequence[str],
+        check_cancel: Callable[[], None],
+    ) -> tuple[dict[str, os.stat_result], set[Path]]:
+        files: dict[str, os.stat_result] = {}
+        unreadable = set()
+        pending = [Path(".")]
+        while pending:
+            check_cancel()
+            relative = pending.pop()
+            try:
+                target = root if relative == Path(".") else self.target(root, relative, patterns)
+                if target != root / relative:
+                    continue
+                with self.list_directory(target) as entries:
+                    for entry in entries:
+                        self.collect_entry(root, relative, entry, patterns, pending, files)
+            except ApiError as exc:
+                if relative == Path("."):
+                    raise
+                if exc.status == 404:
+                    unreadable.add(relative)
+            except OSError:
+                if relative == Path("."):
+                    raise
+                unreadable.add(relative)
+        return files, unreadable
+
+    def watch_stat(self, root: Path, patterns: Sequence[str], raw: str) -> os.stat_result:
+        path = Path(raw)
+        relative = path.relative_to(root)
+        try:
+            self.check(path)
+            if excluded(relative, patterns):
+                raise FileNotFoundError(ENOENT, "Path is excluded.")
+            with parent_fd(path) as (fd, name):
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISLNK(info.st_mode) and path != root:
+                return self.info(root, relative, patterns)
+            if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+                raise FileNotFoundError(ENOENT, "Path is unavailable.")
+            return info
+        except ApiError as exc:
+            raise FileNotFoundError(ENOENT, "Path is unavailable.") from exc
+
+    def collect_entry(self, root, relative, entry, patterns, pending, files):
+        candidate = relative / entry.name
+        if excluded(candidate, patterns) or sensitive(root / candidate):
+            return
+        try:
+            candidate.as_posix().encode("utf-8")
+            if entry.is_dir(follow_symlinks=False):
+                pending.append(candidate)
+            elif entry.is_symlink():
+                files[candidate.as_posix()] = self.info(root, candidate, patterns)
+            elif entry.is_file(follow_symlinks=False):
+                self.check(root / candidate)
+                files[candidate.as_posix()] = entry.stat(follow_symlinks=False)
+        except (ApiError, OSError, UnicodeError):
+            return

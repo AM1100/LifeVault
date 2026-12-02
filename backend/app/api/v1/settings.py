@@ -1,0 +1,46 @@
+from fastapi import APIRouter, Request
+from sqlalchemy import select
+
+from app.api.v1.dependencies import runtime
+from app.core.config import VERSION
+from app.models.tables import data_sources
+from app.repositories import settings, sources
+from app.repositories.assets import remove_assets
+from app.schemas.input import PreferencesPatch
+from app.schemas.output import Settings
+
+router = APIRouter(prefix="/settings", tags=["settings"])
+
+
+def payload(conn, state):
+    return {
+        **settings.preferences(conn),
+        "allowed_roots": list(map(str, state.guard.allowed_roots)),
+        "max_file_size_mb": state.config.max_file_size_mb,
+        "index_max_workers": 1,
+        "version": VERSION,
+    }
+
+
+@router.get("", response_model=Settings)
+def get_settings(request: Request):
+    state = runtime(request)
+    with state.db.read() as conn:
+        return payload(conn, state)
+
+
+@router.patch("", response_model=Settings)
+def update_settings(body: PreferencesPatch, request: Request):
+    state = runtime(request)
+    values = body.model_dump(exclude_unset=True)
+    changed_patterns = "exclude_patterns_global" in values
+    with state.db.write() as conn:
+        settings.save(conn, values)
+        if changed_patterns:
+            sources.cancel_active(conn)
+            for source in conn.execute(select(data_sources)).mappings().all():
+                remove_assets(conn, sources.stale_paths(conn, source, state.guard))
+        result = payload(conn, state)
+    if changed_patterns:
+        state.watch.notify()
+    return result

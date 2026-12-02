@@ -1,0 +1,92 @@
+from datetime import UTC, date, datetime, time
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+
+Category = Literal["documents", "images", "notes", "code", "other"]
+JobStatus = Literal["pending", "scanning", "parsing", "completed", "failed", "cancelled"]
+JobMode = Literal["incremental", "full"]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+Password = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+Pattern = Annotated[str, StringConstraints(min_length=1, max_length=256)]
+Identifier = Annotated[str, StringConstraints(min_length=1, max_length=64)]
+Color = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
+Patterns = Annotated[list[Pattern], Field(max_length=100)]
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Patch(Input):
+    @field_validator("*", mode="before")
+    @classmethod
+    def reject_null(cls, value):
+        if value is None:
+            raise ValueError("Null values are unsupported")
+        return value
+
+
+class Login(Input):
+    username: Name
+    password: Password
+
+
+class PasswordChange(Input):
+    current_password: Password
+    new_password: Annotated[str, StringConstraints(min_length=8, max_length=1024)]
+
+
+class SourceCreate(Input):
+    name: Name
+    root_path: Annotated[str, StringConstraints(min_length=1, max_length=4096)]
+    exclude_patterns: Patterns = Field(default_factory=list)
+    watch_enabled: bool = False
+
+
+class SourcePatch(Patch):
+    name: Name | None = None
+    enabled: bool | None = None
+    exclude_patterns: Patterns | None = None
+    watch_enabled: bool | None = None
+
+
+class ScanRequest(Input):
+    mode: JobMode = "incremental"
+
+
+class TagCreate(Input):
+    name: Name
+    color: Color = "#5E6AD2"
+
+
+class TagPatch(Patch):
+    name: Name | None = None
+    color: Color | None = None
+
+
+class AssetTags(Input):
+    tag_ids: list[Identifier] = Field(max_length=100)
+
+
+class BatchTags(Input):
+    asset_ids: list[Identifier] = Field(min_length=1, max_length=500)
+    tag_id: Identifier
+    action: Literal["add", "remove"]
+
+
+class PreferencesPatch(Patch):
+    theme: Literal["dark", "light"] | None = None
+    default_view_mode: Literal["list", "grid"] | None = None
+    exclude_patterns_global: Patterns | None = None
+
+
+def parse_date(value: str, end: bool) -> datetime:
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError:
+        parsed_datetime = datetime.fromisoformat(value)
+        if parsed_datetime.tzinfo is not None:
+            parsed_datetime = parsed_datetime.astimezone(UTC).replace(tzinfo=None)
+        return parsed_datetime
+    return datetime.combine(parsed, time.max if end else time.min)

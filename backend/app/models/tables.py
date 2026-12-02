@@ -1,0 +1,130 @@
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    MetaData,
+    Table,
+    Text,
+    UniqueConstraint,
+)
+
+metadata = MetaData()
+
+users = Table(
+    "users",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("username", Text, nullable=False, unique=True),
+    Column("password_hash", Text, nullable=False),
+    Column("created_at", DateTime, nullable=False),
+    Column("updated_at", DateTime, nullable=False),
+)
+sessions = Table(
+    "sessions",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("user_id", ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("csrf_token", Text, nullable=False),
+    Column("expires_at", DateTime, nullable=False),
+    Column("created_at", DateTime, nullable=False),
+)
+data_sources = Table(
+    "data_sources",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("name", Text, nullable=False),
+    Column("root_path", Text, nullable=False, unique=True),
+    Column("enabled", Boolean, nullable=False, server_default="1"),
+    Column("watch_enabled", Boolean, nullable=False, server_default="0"),
+    Column("exclude_patterns_json", Text, nullable=False, server_default="[]"),
+    Column("last_scanned_at", DateTime),
+    Column("created_at", DateTime, nullable=False),
+    Column("updated_at", DateTime, nullable=False),
+)
+assets = Table(
+    "assets",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("source_id", ForeignKey("data_sources.id", ondelete="CASCADE"), nullable=False),
+    Column("relative_path", Text, nullable=False),
+    Column("directory", Text, nullable=False),
+    Column("filename", Text, nullable=False),
+    Column("extension", Text, nullable=False),
+    Column("mime_type", Text, nullable=False),
+    Column("category", Text, nullable=False),
+    Column("size_bytes", Integer, nullable=False),
+    Column("mtime_ns", Integer, nullable=False),
+    Column("modified_at", DateTime, nullable=False),
+    Column("sha256", Text, nullable=False),
+    Column("index_status", Text, nullable=False),
+    Column("extraction_status", Text, nullable=False),
+    Column("error_message", Text),
+    Column("metadata_json", Text, nullable=False, server_default="{}"),
+    Column("thumbnail_path", Text),
+    Column("created_at", DateTime, nullable=False),
+    Column("updated_at", DateTime, nullable=False),
+    UniqueConstraint("source_id", "relative_path"),
+)
+Index("idx_assets_source_id", assets.c.source_id)
+Index("idx_assets_sha256", assets.c.sha256)
+Index("idx_assets_category", assets.c.category)
+Index("idx_assets_modified_at", assets.c.modified_at)
+
+asset_contents = Table(
+    "asset_contents",
+    metadata,
+    Column("asset_id", ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True),
+    Column("raw_text", Text, nullable=False, server_default=""),
+    Column("segmented_text", Text, nullable=False, server_default=""),
+    Column("pages_json", Text),
+    Column("char_count", Integer, nullable=False, server_default="0"),
+    Column("updated_at", DateTime, nullable=False),
+)
+tags = Table(
+    "tags",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("name", Text, nullable=False, unique=True),
+    Column("color", Text, nullable=False, server_default="#5E6AD2"),
+    Column("created_at", DateTime, nullable=False),
+)
+asset_tags = Table(
+    "asset_tags",
+    metadata,
+    Column("asset_id", ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True),
+    Column("tag_id", ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True),
+)
+index_jobs = Table(
+    "index_jobs",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("source_id", ForeignKey("data_sources.id", ondelete="CASCADE"), nullable=False),
+    Column("mode", Text, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("total_files", Integer, nullable=False, server_default="0"),
+    Column("processed_files", Integer, nullable=False, server_default="0"),
+    Column("succeeded_files", Integer, nullable=False, server_default="0"),
+    Column("failed_files", Integer, nullable=False, server_default="0"),
+    Column("error_message", Text),
+    Column("started_at", DateTime),
+    Column("finished_at", DateTime),
+    Column("created_at", DateTime, nullable=False),
+)
+access_history = Table(
+    "access_history",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("asset_id", ForeignKey("assets.id", ondelete="CASCADE"), nullable=False),
+    Column("accessed_at", DateTime, nullable=False),
+)
+Index("idx_access_history_accessed_at", access_history.c.accessed_at)
+settings = Table(
+    "settings",
+    metadata,
+    Column("key", Text, primary_key=True),
+    Column("value_json", Text, nullable=False),
+    Column("updated_at", DateTime, nullable=False),
+)
