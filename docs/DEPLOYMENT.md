@@ -24,4 +24,6 @@
 - Mount original asset directories strictly read-only (`:ro`), e.g. `/srv/my-assets:/vault/assets:ro`.
 - Persist SQLite database and thumbnail cache in dedicated local SSD volume (`/app/data`).
 - Resource caps in `compose.yaml`: `mem_limit: 1g`, `cpus: "1.5"`, JSON log rotation (`10m` x 3).
+- Single-worker deployment constraint (`--workers 1` in `backend/Dockerfile`): required for SQLite WAL write serialization, single `jieba` dictionary footprint (~150MB RSS), and in-process `LoginLimiter` state (`LV-005`).
+- In production over HTTPS, set `LIFEVAULT_ENV=production` (defaults `LIFEVAULT_COOKIE_SECURE=true`); for plain HTTP LAN access, explicitly set `LIFEVAULT_COOKIE_SECURE=false` and note the startup security warning.
 - Completely isolated from Emanon and other host services.
