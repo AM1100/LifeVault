@@ -190,7 +190,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="flex items-center justify-between px-1.5 pt-1">
           {!collapsed && (
             <span className="text-[11.5px] text-[var(--text-muted)] truncate pl-1">
-              {user?.username ?? 'admin'} · v0.4.0
+              {user?.username ?? 'admin'} · v0.4.1-rc.1
             </span>
           )}
           <div className="flex items-center gap-0.5">
