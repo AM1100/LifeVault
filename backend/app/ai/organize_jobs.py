@@ -1,4 +1,7 @@
+import base64
+import io
 import json
+from contextlib import suppress
 
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -68,7 +71,37 @@ def queue_inbox(conn, guard, source_id, config):
         enqueue(conn, guard, ids)
 
 
-def analysis_context(conn, row, settings):
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+VISION_MAX_EDGE = 1024
+VISION_MAX_INPUT_PIXELS = 80_000_000
+
+
+def encode_image_preview(guard, row) -> str | None:
+    if row["category"] != "images" and row["extension"].lower() not in IMAGE_EXTENSIONS:
+        return None
+    if guard.upload_root is None:
+        return None
+    target = guard.upload_root / row["relative_path"]
+    with suppress(Exception):
+        canonical = guard.canonical(target)
+        if not canonical.is_relative_to(guard.upload_root) or not canonical.is_file():
+            return None
+        from PIL import Image, ImageOps
+
+        Image.MAX_IMAGE_PIXELS = VISION_MAX_INPUT_PIXELS
+        with Image.open(canonical) as raw:
+            if raw.width * raw.height > VISION_MAX_INPUT_PIXELS:
+                return None
+            image = ImageOps.exif_transpose(raw).convert("RGB")
+            resampling = getattr(Image, "Resampling", Image).LANCZOS
+            image.thumbnail((VISION_MAX_EDGE, VISION_MAX_EDGE), resampling)
+            buf = io.BytesIO()
+            image.save(buf, format="JPEG", quality=82)
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+    return None
+
+
+def analysis_context(conn, row, settings, guard=None):
     body = (
         conn.scalar(select(asset_contents.c.raw_text).where(asset_contents.c.asset_id == row["id"]))
         or ""
@@ -101,19 +134,24 @@ def analysis_context(conn, row, settings):
         .order_by(func.count().desc(), tags.c.name)
         .limit(50)
     ).all()
-    return {
+    preview = encode_image_preview(guard, row) if guard is not None else None
+    payload = {
         "filename": row["filename"][:255],
         "extension": row["extension"][:24],
         "mime_type": row["mime_type"][:120],
         "size_bytes": row["size_bytes"],
         "metadata": info,
         "content_excerpt": body,
-        "content_empty": not body.strip(),
+        "content_empty": not body.strip() and preview is None,
+        "has_visual_input": preview is not None,
         "allowed_top_folders": settings["managed_top_folders"],
         "existing_folders": [{"path": path[:240], "count": amount} for path, amount in folders],
         "existing_tags": [name[:24] for name in existing_tags],
         "max_folder_depth": settings["ai_max_folder_depth"],
     }
+    if preview is not None:
+        payload["image_base64"] = preview
+    return payload
 
 
 def save_review(conn, row, decision):
@@ -136,13 +174,15 @@ def process(runner, job_id, asset_id, check_cancel):
         config = preferences(conn)
         if not config["ai_organize_enabled"]:
             raise ApiError(409, "ORGANIZE_DISABLED", "AI organization is disabled.")
-        context = analysis_context(conn, record, config)
+        context = analysis_context(conn, record, config, guard=guard)
 
     initial = record["updated_at"], record["relative_path"]
     try:
         decision = runner.agy.analyze(config["agy_model"], context).model_dump()
         check_cancel()
-        decision["has_content"] = not context["content_empty"]
+        decision["has_content"] = (not context["content_empty"]) or bool(
+            context.get("has_visual_input")
+        )
         path = safe_parts(decision["target_folder"])
         try:
             with runner.db.read() as conn:

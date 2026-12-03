@@ -129,8 +129,8 @@ function InboxRow({ asset, disabled, onEdit, onAction }: {
   onAction: (action: 'accept' | 'analyze' | 'ignore') => void
 }) {
   return (
-    <li className="flex flex-wrap items-center justify-between gap-3 px-3 py-3 sm:px-4">
-      <div className="min-w-0 flex-1 basis-64 space-y-1.5">
+    <li className="flex flex-col gap-3 px-3 py-3 sm:px-4 lg:flex-row lg:items-center lg:justify-between">
+      <div className="min-w-0 flex-1 space-y-1.5">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <FileTypeIcon category={asset.category} extension={asset.extension} className="h-4 w-4 shrink-0" />
           <Link to={`/assets/${asset.id}`} className="min-w-0 truncate text-[13px] font-medium hover:text-[var(--accent)]">
@@ -151,14 +151,14 @@ function InboxRow({ asset, disabled, onEdit, onAction }: {
           <p title={asset.suggested_summary} className="truncate text-[12px] text-[var(--text-secondary)]">{asset.suggested_summary}</p>
         )}
         {!!asset.suggested_tags.length && (
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             {asset.suggested_tags.map((tag) => <Badge key={tag}>AI · {tag}</Badge>)}
           </div>
         )}
         {asset.organize_reason && <p className="whitespace-pre-wrap break-words text-[11.5px] text-[var(--text-muted)]">{asset.organize_reason}</p>}
         {asset.organize_error && <p className="break-words text-[11.5px] text-[var(--danger)]">{asset.organize_error}</p>}
       </div>
-      <div className="flex flex-wrap items-center gap-1">
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
         <Button size="sm" variant="ghost" disabled={disabled} onClick={() => onAction('analyze')}>重新分析</Button>
         <Button size="sm" variant="ghost" disabled={disabled} onClick={() => onAction('ignore')}>留在收件箱</Button>
         <Button size="sm" disabled={disabled} onClick={onEdit}>修改后归档</Button>
