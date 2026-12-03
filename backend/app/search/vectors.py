@@ -1,7 +1,7 @@
 import json
 from hashlib import sha256
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, insert, or_, select
 
 from app.database.engine import new_id, utcnow
 from app.models.tables import asset_chunks, asset_embeddings, assets
@@ -27,32 +27,34 @@ def invalidate(conn, asset_id):
     conn.execute(delete(asset_chunks).where(asset_chunks.c.asset_id == asset_id))
 
 
-def has_vector(asset_id, model_id):
-    return (
-        select(asset_embeddings.c.id)
-        .where(
-            asset_embeddings.c.asset_id == asset_id,
-            asset_embeddings.c.model_id == model_id,
-            asset_embeddings.c.modality == "text",
-        )
-        .exists()
+def has_vector(asset_id, model_id, *, prefixes=()):
+    query = select(asset_embeddings.c.id).where(
+        asset_embeddings.c.asset_id == asset_id,
+        asset_embeddings.c.model_id == model_id,
+        asset_embeddings.c.modality == "text",
     )
+    if prefixes:
+        query = query.join(asset_chunks, asset_chunks.c.id == asset_embeddings.c.chunk_id).where(
+            asset_chunks.c.chunk_index == 0,
+            or_(
+                *(
+                    asset_chunks.c.text_content.startswith(prefix, autoescape=True)
+                    for prefix in prefixes
+                )
+            ),
+        )
+    return query.exists()
 
 
 def store(conn, asset_id, model_id, pieces, matrix):
-    existing = (
-        conn.execute(
-            select(asset_chunks.c.id)
-            .where(
-                asset_chunks.c.asset_id == asset_id,
-            )
-            .order_by(asset_chunks.c.chunk_index)
-        )
-        .scalars()
-        .all()
-    )
+    stored = conn.execute(
+        select(asset_chunks.c.id, asset_chunks.c.page_number, asset_chunks.c.text_content)
+        .where(asset_chunks.c.asset_id == asset_id)
+        .order_by(asset_chunks.c.chunk_index)
+    ).all()
+    existing = [row.id for row in stored]
     now = utcnow()
-    if len(existing) != len(pieces):
+    if [(row.page_number, row.text_content) for row in stored] != pieces:
         invalidate(conn, asset_id)
         existing = [new_id() for _ in pieces]
         conn.execute(

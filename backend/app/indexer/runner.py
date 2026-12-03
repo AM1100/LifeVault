@@ -6,7 +6,7 @@ from sqlalchemy import func, select, update
 
 from app.ai.agy_client import AgyClient
 from app.ai.embedder import TextModels
-from app.ai.embedding_jobs import run_embeddings
+from app.ai.embedding_jobs import queue_photo_backfill, run_embeddings
 from app.ai.ocr_jobs import initialize_catalog, run_ocr
 from app.ai.organize_jobs import run_organize
 from app.core.errors import ApiError
@@ -38,6 +38,7 @@ class JobRunner:
         with self.db.write() as conn:
             initialize_catalog(conn)
             jobs.requeue_running(conn)
+            queue_photo_backfill(conn)
         self.scanner.prune_thumbnails()
         self.thread.start()
 

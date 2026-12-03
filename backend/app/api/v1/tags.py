@@ -2,6 +2,7 @@ from fastapi import APIRouter, Request
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
+from app.ai.embedding_jobs import refresh_photo_embeddings
 from app.api.v1.dependencies import runtime
 from app.core.errors import ApiError, missing
 from app.database.engine import new_id, timestamp, utcnow
@@ -69,6 +70,13 @@ def update_tag(tag_id: str, body: TagPatch, request: Request):
             values = body.model_dump(exclude_unset=True)
             if values:
                 conn.execute(update(tags).where(tags.c.id == tag_id).values(**values))
+                if "name" in values:
+                    refresh_photo_embeddings(
+                        conn,
+                        conn.scalars(
+                            select(asset_tags.c.asset_id).where(asset_tags.c.tag_id == tag_id)
+                        ).all(),
+                    )
             return payload(tag_row(conn, tag_id))
     except IntegrityError as exc:
         raise ApiError(409, "TAG_EXISTS", "A tag with that name already exists.") from exc
@@ -77,5 +85,9 @@ def update_tag(tag_id: str, body: TagPatch, request: Request):
 @router.delete("/{tag_id}", status_code=204)
 def delete_tag(tag_id: str, request: Request):
     with runtime(request).db.write() as conn:
+        assigned = conn.scalars(
+            select(asset_tags.c.asset_id).where(asset_tags.c.tag_id == tag_id)
+        ).all()
         if not conn.execute(delete(tags).where(tags.c.id == tag_id)).rowcount:
             raise missing("tag")
+        refresh_photo_embeddings(conn, assigned)

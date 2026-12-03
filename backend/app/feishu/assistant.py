@@ -19,9 +19,10 @@ from app.feishu import store
 from app.feishu.contracts import command, grounded, safe_text
 from app.feishu.transport import FeishuUnavailable, Oversize
 from app.models.tables import asset_contents, assets, data_sources, index_jobs, organize_logs
-from app.repositories.assets import asset_query, asset_row
+from app.repositories.assets import asset_query, asset_row, summaries
 from app.repositories.settings import preferences
 from app.search.engine import search
+from app.search.phrases import search_phrase
 from app.search.tokenizer import query_tokens
 from app.services.assets import open_original
 from app.services.organize import MOVE_ACTIONS, move_asset, safe_parts
@@ -37,6 +38,23 @@ SENSITIVE_TEXT = re.compile(
     r"\s*[:=]\s*[^\s]+|sk-[A-Za-z0-9_-]{12,})"
 )
 
+IMAGE_HINT = re.compile(r"(?:[那这](?:一)?张图|(?:图片|照片|截图|图像)(?:[里中]|[\s。！？?!]*$))")
+PDF_HINT = re.compile(r"(?<![a-z0-9])pdf(?![a-z0-9])", re.IGNORECASE)
+CODE_HINT = re.compile(r"代码(?:[里中]|(?:文件|示例)?[\s。！？?!]*$)")
+TYPE_ONLY = {"图片", "照片", "截图", "图像", "文件", "文档", "pdf", "pdf文件", "代码", "代码文件"}
+
+
+def search_scope(message):
+    constraints = []
+    if IMAGE_HINT.search(message):
+        constraints.append(assets.c.category == "images")
+    if PDF_HINT.search(message):
+        constraints.append(assets.c.extension == ".pdf")
+    if CODE_HINT.search(message):
+        constraints.append(assets.c.category == "code")
+    # Mixed requests can mention more than one type.
+    return or_(*constraints) if constraints else None
+
 
 def text_only(value, maximum=240):
     return LINK.sub("", safe_text(value, maximum))
@@ -44,6 +62,32 @@ def text_only(value, maximum=240):
 
 def display_filename(asset):
     return text_only(asset["filename"], 255)
+
+
+def display_summary(asset, maximum=160):
+    summary = " ".join(text_only(asset["summary"] or "", maximum).split())
+    return "" if SENSITIVE_TEXT.search(summary) else summary
+
+
+def candidate_line(asset):
+    directory = " ".join(text_only(asset["directory"], 160).split()) or "根目录"
+    summary = display_summary(asset)
+    return f"{display_filename(asset)} ({directory})" + (f" — {summary}" if summary else "")
+
+
+def archive_receipt(asset, *, offer_undo=False):
+    path = text_only(asset["relative_path"], 380)
+    lines = [f"已归档 {path}"]
+    summary = display_summary(asset)
+    if summary:
+        label = "AI 摘要" if asset.get("summary_source") == "ai" else "摘要"
+        lines.append(f"{label}：{summary}")
+    names = [text_only(tag["name"], 30) for tag in asset["tags"][:12]]
+    if any(names):
+        lines.append(f"标签：{'、'.join(filter(None, names))}")
+    if offer_undo:
+        lines.append("回复「撤销」可移回收件箱。")
+    return "\n".join(lines)
 
 
 def web_origin(value):
@@ -130,14 +174,17 @@ class Assistant:
                 raise FeishuUnavailable("FEISHU_FILE_CHANGED")
             yield row, descriptor
 
-    def lookup(self, query=None):
+    def lookup(self, query=None, *, request=""):
+        scope = search_scope(request)
+        scope_conditions = [scope] if scope is not None else []
         with self.db.read() as conn:
-            if query is None:
+            if query is None or search_phrase(query).casefold() in TYPE_ONLY:
                 ids = list(
                     conn.scalars(
                         asset_query()
                         .with_only_columns(assets.c.id)
-                        .order_by(assets.c.modified_at.desc(), assets.c.id)
+                        .where(*scope_conditions)
+                        .order_by(assets.c.updated_at.desc(), assets.c.id)
                         .limit(18)
                     )
                 )
@@ -145,7 +192,7 @@ class Assistant:
                 data = search(
                     conn,
                     query[:256],
-                    [data_sources.c.enabled.is_(True)],
+                    [data_sources.c.enabled.is_(True), *scope_conditions],
                     1,
                     18,
                     self.guard.upload_root,
@@ -165,7 +212,7 @@ class Assistant:
 
     def list_candidates(self, row, matches, *, fallback=False):
         prefix = "AI 暂不可用，以下为本地关键词结果。\n" if fallback else ""
-        text = "\n".join(f"{i}. {display_filename(item)}" for i, item in enumerate(matches, 1))
+        text = "\n".join(f"{i}. {candidate_line(item)}" for i, item in enumerate(matches, 1))
         reply_id = self.reply(
             row, prefix + (f"{text}\n回复编号获取文件。" if text else "未找到可用文件。")
         )
@@ -309,7 +356,7 @@ class Assistant:
                 last_action_asset_id=None if undo else identifier,
                 last_archive_log_id=None if undo else log_id,
             )
-        self.reply(row, "已撤销归档。" if undo else "已归档。")
+        self.reply(row, "已撤销归档。" if undo else archive_receipt(moved, offer_undo=True))
         return moved
 
     def publish(self, row, session, payload, note=None):
@@ -449,12 +496,9 @@ class Assistant:
                         conn, row, last_action_asset_id=asset["id"], last_archive_log_id=log["id"]
                     )
             if settings["auto_archive_reply"]:
-                self.reply(
-                    row,
-                    f"已归档 {display_filename(asset)}。"
-                    + (" 回复「撤销」可移回收件箱。" if fresh else ""),
-                    purpose="archive",
-                )
+                with self.db.read() as conn:
+                    item = summaries(conn, [asset], self.guard.upload_root)[0]
+                self.reply(row, archive_receipt(item, offer_undo=fresh), purpose="archive")
         elif asset and asset["organize_status"] == "pending_review" and asset["suggested_folder"]:
             suggested = asset["suggested_folder"]
             try:
@@ -510,7 +554,7 @@ class Assistant:
     def answer(self, row, question, query, matches, model):
         snippets = []
         references = {}
-        terms = query_tokens(query)
+        terms = query_tokens(search_phrase(query))
         for match in matches[:3]:
             try:
                 with self.live_file(match["id"]) as (asset, _), self.db.read() as conn:
@@ -521,19 +565,28 @@ class Assistant:
                         .mappings()
                         .first()
                     )
-                    if not content:
-                        continue
-                    pages = json.loads(content["pages_json"] or "[]")
+                    pages = json.loads(content["pages_json"] or "[]") if content else []
                     samples = [
-                        (page.get("page"), page.get("text", ""))
+                        (page.get("page"), page.get("text", ""), False)
                         for page in pages
                         if isinstance(page, dict)
-                    ] or [(None, content["raw_text"] or "")]
+                    ]
+                    if not samples and content:
+                        samples = [(None, content["raw_text"] or "", False)]
                     samples.sort(
                         key=lambda item: sum(term in item[1].casefold() for term in terms),
                         reverse=True,
                     )
-                    for page, sample in samples[:2]:
+                    if asset["summary"]:
+                        description = (None, asset["summary"], True)
+                        if asset["category"] == "images":
+                            samples.insert(0, description)
+                        else:
+                            samples.insert(1, description)
+                    usable = 0
+                    for page, sample, is_summary in samples:
+                        if usable == 2:
+                            break
                         position = next(
                             (
                                 sample.casefold().find(term)
@@ -547,7 +600,8 @@ class Assistant:
                             continue
                         identifier = f"S{len(snippets) + 1}"
                         snippets.append({"id": identifier, "text": excerpt})
-                        references[identifier] = (asset, page)
+                        references[identifier] = (asset, page, is_summary)
+                        usable += 1
             except (ApiError, FeishuUnavailable, OSError):
                 continue
         if not snippets:
@@ -560,13 +614,20 @@ class Assistant:
             for claim in claims:
                 sources = []
                 for citation in claim.citations:
-                    asset, page = references[citation.snippet_id]
+                    asset, page, is_summary = references[citation.snippet_id]
                     with self.live_file(asset["id"]) as (live, _):
                         if live["updated_at"] != asset["updated_at"]:
                             raise FeishuUnavailable("FEISHU_FILE_CHANGED")
                     sources.append(
                         f"{display_filename(asset)}"
                         + (f" 第 {page} 页" if page else "")
+                        + (
+                            "（图片摘要）"
+                            if is_summary and asset["category"] == "images"
+                            else "（摘要）"
+                            if is_summary
+                            else ""
+                        )
                         + (f" {self.link(asset)}" if self.link(asset) else "")
                     )
                 text = text_only(claim.text)
@@ -638,7 +699,12 @@ class Assistant:
             )
             intent = decision.intent
             if intent in {"search_and_send", "qa_with_citations"}:
-                matches = self.lookup(decision.query)
+                matches = self.lookup(decision.query, request=text)
+                if (
+                    not matches
+                    and search_phrase(decision.query).casefold() != search_phrase(text).casefold()
+                ):
+                    matches = self.lookup(text, request=text)
                 if intent == "qa_with_citations":
                     self.answer(row, text, decision.query, matches, model)
                 else:
@@ -657,7 +723,9 @@ class Assistant:
                         len(matches) == 1
                         and len(exact) == 1
                         and re.search(
-                            r"回传|发送|发给我|发我|下载|send (?:me|the)", text, re.IGNORECASE
+                            r"回传|发送|发给我|发我|给我发|发一下|下载|send (?:me|the)",
+                            text,
+                            re.IGNORECASE,
                         )
                     ):
                         return intent, self.send_asset(row, exact[0]["id"], settings), False, False
@@ -677,7 +745,7 @@ class Assistant:
                 )
             return intent, None, False, False
         except ApiError:
-            self.list_candidates(row, self.lookup(text), fallback=True)
+            self.list_candidates(row, self.lookup(text, request=text), fallback=True)
             return "search_and_send", None, False, True
 
     def dispatch(self, row):

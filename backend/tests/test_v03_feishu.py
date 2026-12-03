@@ -5,6 +5,7 @@ import socket
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 from time import monotonic, sleep
 
@@ -13,16 +14,27 @@ from alembic import command
 from alembic.config import Config as AlembicConfig
 from fastapi.testclient import TestClient
 from lark_oapi.ws.pb.pbbp2_pb2 import Frame
+from PIL import Image
 from sqlalchemy import func, inspect, select, text, update
 
 from app.ai.agy_client import Suggestion
+from app.ai.embedding_jobs import queue_photo_backfill
 from app.core.errors import ApiError
 from app.database.engine import Database, utcnow
 from app.feishu import store, transport
 from app.feishu.contracts import QAOutput, grounded, intent_output, safe_text
 from app.feishu.worker import Worker
 from app.main import create_app
-from app.models.tables import feishu_audit_logs, feishu_events, feishu_sessions
+from app.models.tables import (
+    asset_chunks,
+    asset_embeddings,
+    assets,
+    feishu_audit_logs,
+    feishu_events,
+    feishu_sessions,
+)
+from app.repositories.assets import sync_fts
+from app.search.phrases import search_phrase
 from tests.conftest import API, PASSWORD, Vault
 
 CHAT = "oc_allowed_fake123"
@@ -344,7 +356,11 @@ def test_streamed_attachment_into_managed_inbox_then_archive_receipt(bot, monkey
     with worker.db.write() as conn:
         conn.execute(update(feishu_events).values(next_attempt_at=utcnow()))
     worker.process(store.claim(worker.db))
-    assert "回复「撤销」" in replies(worker)[-1][2]["text"]
+    receipt = replies(worker)[-1][2]["text"]
+    assert f"Study/{archived.name}" in receipt
+    assert "AI 摘要：课程文档" in receipt
+    assert "课程" in receipt and "飞书" in receipt and "标签：" in receipt
+    assert "回复「撤销」" in receipt
     act(worker, "撤销", message="om_undo", event="event_undo")
     assert (root / "_inbox" / archived.name).is_file()
     assert not archived.exists()
@@ -757,3 +773,219 @@ def test_streaming_multipart_never_reads_entire_descriptor(config, monkeypatch):
     monkeypatch.setattr(client, "json_request", post)
     assert client.upload(descriptor, "safe.pdf", size) == "opaque-file"
     assert descriptor.reads == [transport.CHUNK, transport.CHUNK, 1]
+
+
+def archived_photos(vault, worker, monkeypatch, catalog):
+    def classify(_model, context):
+        name = context["filename"]
+        summary, keywords = catalog[name]
+        return Suggestion.model_validate(
+            {
+                "target_folder": "Photos/Pets",
+                "tags": keywords,
+                "summary": summary,
+                "is_new_folder": True,
+                "confidence": 0.99,
+                "reason": "图片内容与目标目录相符。",
+            }
+        )
+
+    monkeypatch.setattr(worker.runner.agy, "analyze", classify)
+    files = []
+    for index, name in enumerate(catalog):
+        data = BytesIO()
+        Image.new("RGB", (32, 24), color=(index * 79, 45, 155)).save(
+            data, "PNG" if name.endswith(".png") else "JPEG"
+        )
+        files.append(("files", (name, data.getvalue())))
+    submitted = vault.client.post(f"{API}/assets/upload", headers=vault.csrf, files=files)
+    assert submitted.status_code == 201, submitted.text
+    vault.wait(submitted.json()["job_id"])
+    deadline = monotonic() + 12
+    while monotonic() < deadline:
+        indexed = {
+            asset["filename"]: asset
+            for asset in vault.assets(category="images")
+            if asset["organize_status"] == "auto_organized"
+        }
+        if set(indexed) == set(catalog):
+            return indexed
+        sleep(0.05)
+    pytest.fail(f"Expected archived photos {list(catalog)}.")
+
+
+def test_cat_phrasing_lists_the_two_photos_and_number_sends_an_image(bot, monkeypatch):
+    vault, worker = bot
+    (vault.root / "cat-guide.txt").write_text("关于猫、猫咪与宠物的说明")
+    vault.scan(vault.register())
+    photos = archived_photos(
+        vault,
+        worker,
+        monkeypatch,
+        {
+            "IMG20261129.jpg": ("窗边坐着一只三花猫。", ["猫咪", "宠物"]),
+            "IMG20261202.png": ("黑白猫在椅子上休息。", ["猫咪", "宠物"]),
+        },
+    )
+    question = "给我发一下关于猫的图片"
+    assert search_phrase("找猫的图片") == "猫"
+    assert search_phrase("找寻") == "找寻"
+    assert search_phrase("给我发一下找回密码.txt") == "找回密码.txt"
+    monkeypatch.setattr(
+        worker.runner.agy,
+        "feishu_intent",
+        lambda *args: intent_output.validate_python(
+            {"intent": "search_and_send", "query": "猫的图片"}
+        ),
+    )
+    assert {item["asset"]["id"] for item in vault.search(question, category="images")["items"]} == {
+        photo["id"] for photo in photos.values()
+    }
+    act(worker, question, message="om_cat", event="event_cat")
+    text_reply = replies(worker)[-1][2]["text"]
+    assert "cat-guide.txt" not in text_reply
+    assert "IMG20261129.jpg (Photos/Pets) — 窗边坐着一只三花猫。" in text_reply
+    assert "IMG20261202.png (Photos/Pets) — 黑白猫在椅子上休息。" in text_reply
+    assert "回复编号获取文件" in text_reply
+
+    first = text_reply.splitlines()[0].split(" ", 2)[1]
+    act(worker, "1", message="om_cat_pick", event="event_cat_pick")
+    assert replies(worker)[-1][1:3] == ("image", {"image_key": "fake_resource_id"})
+    assert worker.transport.uploads[-1][0] == first
+    assert worker.transport.uploads[-1][2] is True
+
+    def unavailable(*args):
+        raise ApiError(503, "AGY_UNAVAILABLE", "The bridge is down.")
+
+    monkeypatch.setattr(worker.runner.agy, "feishu_intent", unavailable)
+    act(worker, question, message="om_cat_fallback", event="event_cat_fallback")
+    fallback = replies(worker)[-1][2]["text"]
+    assert "本地关键词结果" in fallback
+    assert all(name in fallback for name in photos) and "cat-guide.txt" not in fallback
+
+    act(worker, "最近", message="om_cat_recent", event="event_cat_recent")
+    recent = replies(worker)[-1][2]["text"]
+    assert all(name in recent for name in photos)
+    with worker.db.read() as conn:
+        first_id = json.loads(conn.scalar(select(feishu_sessions.c.candidate_asset_ids_json)))[0]
+        first_name = conn.scalar(select(assets.c.filename).where(assets.c.id == first_id))
+    act(worker, "1", message="om_cat_recent_pick", event="event_cat_recent_pick")
+    assert worker.transport.uploads[-1][0] == first_name
+
+    deadline = monotonic() + 12
+    photo_ids = [photo["id"] for photo in photos.values()]
+    while monotonic() < deadline:
+        with worker.db.read() as conn:
+            rows = conn.execute(
+                select(asset_chunks.c.asset_id, asset_chunks.c.text_content)
+                .join(asset_embeddings, asset_embeddings.c.chunk_id == asset_chunks.c.id)
+                .where(asset_chunks.c.asset_id.in_(photo_ids))
+            ).all()
+        if {item.asset_id for item in rows} == set(photo_ids):
+            break
+        sleep(0.04)
+    assert {item.asset_id for item in rows} == set(photo_ids)
+    assert all("图片标签：" in item.text_content and "宠物" in item.text_content for item in rows)
+    assert any("三花猫" in item.text_content for item in rows)
+
+
+def test_spotify_photo_qa_uses_the_image_summary_as_cited_evidence(bot, monkeypatch):
+    vault, worker = bot
+    photo = archived_photos(
+        vault,
+        worker,
+        monkeypatch,
+        {
+            "IMG20261203.png": ("Spotify 年度回顾显示听了 4,282 分钟。", ["Spotify", "年度总结"]),
+        },
+    )["IMG20261203.png"]
+    monkeypatch.setattr(
+        worker.runner.agy,
+        "feishu_intent",
+        lambda *args: intent_output.validate_python(
+            {"intent": "qa_with_citations", "query": "Spotify那张图听了多少分钟"}
+        ),
+    )
+
+    def qa(_model, context):
+        assert context["question"] == "Spotify那张图听了多少分钟"
+        assert context["snippets"] == [
+            {"id": "S1", "text": "Spotify 年度回顾显示听了 4,282 分钟。"}
+        ]
+        return QAOutput.model_validate(
+            {
+                "status": "answered",
+                "claims": [
+                    {
+                        "text": "你听了 4,282 分钟。",
+                        "citations": [{"snippet_id": "S1", "quote": "听了 4,282 分钟"}],
+                    }
+                ],
+            }
+        )
+
+    monkeypatch.setattr(worker.runner.agy, "feishu_qa", qa)
+    act(worker, "Spotify那张图听了多少分钟", message="om_spotify", event="event_spotify")
+    response = replies(worker)[-1][2]["text"]
+    assert "你听了 4,282 分钟。" in response
+    assert "出处 IMG20261203.png（图片摘要）" in response
+    assert f"/assets/{photo['id']}" in response
+
+
+def test_photo_backfill_picks_up_old_summary_and_returns_semantic_match(bot):
+    vault, worker = bot
+    Image.new("RGB", (32, 32), color="blue").save(vault.root / "old-photo.jpg")
+    source_id = vault.register()
+    vault.scan(source_id)
+    photo = vault.assets()[0]
+
+    # An older database has summary metadata but no job or text vector for the photo.
+    with worker.db.write() as conn:
+        conn.execute(
+            update(assets)
+            .where(assets.c.id == photo["id"])
+            .values(
+                summary="达美乐披萨和鸡翅",
+            )
+        )
+        sync_fts(
+            conn,
+            photo["id"],
+            {
+                "filename_seg": "old photo jpg",
+                "path_seg": "old photo jpg",
+                "content_seg": "",
+            },
+        )
+        queue_photo_backfill(conn)
+    worker.runner.notify()
+    deadline = monotonic() + 12
+    while monotonic() < deadline:
+        with worker.db.read() as conn:
+            count = conn.scalar(
+                select(func.count())
+                .select_from(asset_embeddings)
+                .where(asset_embeddings.c.asset_id == photo["id"])
+            )
+        if count:
+            break
+        sleep(0.04)
+    assert count > 0
+    response = vault.client.get(
+        f"{API}/search", params={"q": "达美乐披萨", "mode": "semantic"}
+    ).json()
+    assert response["mode_used"] == "semantic"
+    assert response["items"][0]["asset"]["id"] == photo["id"]
+
+
+def test_feishu_respects_explicit_pdf_and_code_filters(bot):
+    vault, worker = bot
+    (vault.root / "workspace.txt").write_text("workspace")
+    (vault.root / "workspace.py").write_text("# workspace")
+    Image.new("RGB", (32, 32)).save(vault.root / "workspace.pdf")
+    vault.scan(vault.register())
+
+    pdf = worker.assistant.lookup("workspace", request="给我发一下 workspace 的 PDF")
+    assert [asset["extension"] for asset in pdf] == [".pdf"]
+    code = worker.assistant.lookup("workspace", request="帮我找 workspace 的代码")
+    assert [asset["extension"] for asset in code] == [".py"]

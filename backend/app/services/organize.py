@@ -9,6 +9,7 @@ from pathlib import Path
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
+from app.ai.embedding_jobs import photo_description, refresh_photo_embeddings
 from app.core.errors import ApiError, missing
 from app.core.organize_paths import path_parts
 from app.core.path_guard import excluded, parent_fd
@@ -265,6 +266,7 @@ def move_asset(
                     "organize_error": None,
                     "updated_at": now,
                 }
+                previous_description = photo_description(conn, row)
                 if action != "undo":
                     summary = options.get("summary", row["suggested_summary"])
                     values.update(
@@ -311,6 +313,8 @@ def move_asset(
                 if job_id is None:
                     jobs.requeue_running(conn, row["source_id"])
                 updated = managed_asset(conn, guard, asset_id)
+                if photo_description(conn, updated) != previous_description:
+                    refresh_photo_embeddings(conn, [asset_id])
                 response = summaries(conn, [updated], guard.upload_root)[0]
             rollback.pop_all()
     except FileNotFoundError as exc:

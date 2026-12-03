@@ -7,6 +7,7 @@ from sqlalchemy import delete, insert, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from starlette.responses import StreamingResponse
 
+from app.ai.embedding_jobs import refresh_photo_embeddings
 from app.core.errors import ApiError, missing
 from app.database.engine import new_id, timestamp, utcnow
 from app.extractors.formats import IMAGE_TYPES
@@ -174,11 +175,14 @@ def replace_tags(conn, asset_id: str, ids: list[str], upload_root=None):
     asset = asset_row(conn, asset_id)
     distinct = set(ids)
     verify_tags(conn, distinct)
+    previous = set(conn.scalars(select(asset_tags.c.tag_id).where(asset_tags.c.asset_id == asset_id)))
     conn.execute(delete(asset_tags).where(asset_tags.c.asset_id == asset_id))
     if distinct:
         conn.execute(
             insert(asset_tags), [{"asset_id": asset_id, "tag_id": tag} for tag in distinct]
         )
+    if distinct != previous:
+        refresh_photo_embeddings(conn, [asset_id])
     return summaries(conn, [asset], upload_root)[0]
 
 
@@ -209,4 +213,6 @@ def batch_tags(conn, ids: list[str], tag_id: str, action: str):
                 asset_tags.c.tag_id == tag_id,
             )
         )
+    if changed.rowcount:
+        refresh_photo_embeddings(conn, distinct)
     return {"updated": changed.rowcount}

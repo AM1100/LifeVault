@@ -2,7 +2,7 @@ import json
 from time import perf_counter
 from unicodedata import name
 
-from sqlalchemy import column, literal, literal_column, or_, select, table
+from sqlalchemy import and_, column, literal, literal_column, or_, select, table
 
 from app.models.tables import (
     asset_chunks,
@@ -13,6 +13,7 @@ from app.models.tables import (
     tags,
 )
 from app.repositories.assets import paginate, summaries
+from app.search.phrases import search_phrase
 from app.search.snippets import matcher, snippet
 from app.search.tokenizer import match_expression, query_tokens
 from app.search.vectors import TOP_K, nearest
@@ -35,24 +36,21 @@ def keyword_rows(conn, base, query, tokens, page, size):
             .order_by(rank, assets.c.modified_at.desc(), assets.c.id)
         )
         rows, total = paginate(ranked, conn, page, size)
-    if tokens and len(query) <= 32 and not total:
+    if 0 < len(tokens) <= 6 and len(query) <= 32 and not total:
         fallback = True
-        tag_matches = assets.c.id.in_(
-            select(asset_tags.c.asset_id)
-            .join(tags, tags.c.id == asset_tags.c.tag_id)
-            .where(tags.c.name.contains(query, autoescape=True))
-        )
-        matches = or_(
+        fields = (assets.c.filename, assets.c.relative_path, assets.c.summary, raw)
+        matches = and_(
             *(
-                field.contains(query, autoescape=True)
-                for field in (
-                    assets.c.filename,
-                    assets.c.relative_path,
-                    assets.c.summary,
-                    raw,
+                or_(
+                    *(field.contains(token, autoescape=True) for field in fields),
+                    assets.c.id.in_(
+                        select(asset_tags.c.asset_id)
+                        .join(tags, tags.c.id == asset_tags.c.tag_id)
+                        .where(tags.c.name.contains(token, autoescape=True))
+                    ),
                 )
-            ),
-            tag_matches,
+                for token in tokens
+            )
         )
         rows, total = paginate(
             base.where(matches)
@@ -77,7 +75,8 @@ def search(
     models=None,
 ) -> dict:
     started = perf_counter()
-    tokens = query_tokens(query)
+    phrase = search_phrase(query)
+    tokens = query_tokens(phrase)
     base = (
         select(assets, raw, asset_contents.c.pages_json)
         .join(data_sources)
@@ -95,7 +94,7 @@ def search(
             fallback_reason = "embedding_model_unavailable"
             # Try another enabled model if the preferred model has no vectors in this scope.
             for model_id in enabled:
-                encoded = models.embed([model_id], [query])
+                encoded = models.embed([model_id], [phrase])
                 if encoded is None:
                     continue
                 semantic, available = nearest(conn, base, model_id, encoded[1][0])
@@ -105,7 +104,7 @@ def search(
                 fallback_reason = "no_indexed_embeddings"
 
     if fallback_reason or mode == "keyword" or not tokens:
-        rows, total, like_fallback = keyword_rows(conn, base, query, tokens, page, size)
+        rows, total, like_fallback = keyword_rows(conn, base, phrase, tokens, page, size)
         items = [
             result(row, asset, pattern, tokens, row["score"], row["score"] / (1 + row["score"]))
             for row, asset in zip(rows, summaries(conn, rows, upload_root), strict=True)
@@ -114,7 +113,7 @@ def search(
             mode_used = "keyword_fallback"
     else:
         keyword, _, like_fallback = (
-            keyword_rows(conn, base, query, tokens, 1, TOP_K)
+            keyword_rows(conn, base, phrase, tokens, 1, TOP_K)
             if mode == "hybrid"
             else ([], 0, False)
         )
