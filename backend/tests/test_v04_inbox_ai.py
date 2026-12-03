@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import replace
 from threading import Event
+from time import monotonic, sleep
 from types import SimpleNamespace
 
 import pytest
@@ -13,7 +14,7 @@ from sqlalchemy import select, update
 from starlette.datastructures import UploadFile
 
 from app.ai.agy_client import AgyClient
-from app.ai.gateway import BREAKER
+from app.ai.gateway import BREAKER, INPUT_LIMIT, input_usage
 from app.core.config import DEFAULT_AGY_L2_MODEL as L2
 from app.core.config import DEFAULT_AGY_L3_MODEL as L3
 from app.core.errors import ApiError
@@ -22,10 +23,12 @@ from app.indexer.local_inbox import receive_local
 from app.models.tables import (
     agy_call_logs,
     ai_admissions,
+    asset_contents,
     data_sources,
     inbox_items,
     scheduler_state,
 )
+from tests import test_ooxml_extractors as ooxml
 from tests import test_upload as uploads
 from tests import test_v03_feishu as feishu
 from tests.conftest import API
@@ -500,3 +503,125 @@ def test_feishu_single_request_consent_routes_locally_before_qa(fake_feishu, mon
     )
     assert [path for path, _ in requests] == ["/feishu/qa"]
     assert all(not key.startswith("_") for key in requests[0][1])
+
+
+def chinese_deck(first, last):
+    parts = ooxml.presentation_parts()
+    parts["ppt/slides/slide10.xml"] = ooxml.slide_xml(first)
+    parts["ppt/slides/slide2.xml"] = ooxml.slide_xml(last)
+    return ooxml.package(parts).getvalue()
+
+
+def test_long_chinese_powerpoint_is_organized_with_l2_budget(fake_feishu, monkeypatch):
+    vault, worker = fake_feishu
+    folders = ["Documents", *(f"{index:02d}" + ("教学归档资料" * 13)[:78] for index in range(29))]
+    settings(vault, managed_top_folders=folders)
+    intro, conclusion = "项目背景与研究目标", "课程结论和复习提纲"
+    body = ("教学讲义与课堂练习" * 780)[: 7000 - len(intro) - len(conclusion)]
+    requests = []
+
+    def request(path, payload, **kwargs):
+        assert path == "/analyze"
+        requests.append(payload["context"])
+        return bridge_output(
+            L2,
+            {
+                "target_folder": "Documents",
+                "is_new_folder": False,
+                "tags": ["课件", "教学"],
+                "summary": "中文课程讲义",
+                "confidence": 0.6,
+                "reason": "课堂资料",
+            },
+        )
+
+    monkeypatch.setattr(worker.runner.agy, "request", request)
+    uploaded = uploads.upload(vault, ("课程讲义.pptx", chinese_deck(intro + body, conclusion)))
+    assert uploaded.status_code == 201, uploaded.text
+    vault.wait(uploaded.json()["job_id"])
+
+    deadline = monotonic() + 10
+    while monotonic() < deadline:
+        [asset] = vault.assets()
+        if asset["organize_status"] in {"pending_review", "failed"}:
+            break
+        sleep(0.04)
+    assert asset["organize_status"] == "pending_review", asset
+    assert asset["suggested_summary"] == "中文课程讲义"
+    with worker.db.read() as conn:
+        indexed = conn.scalar(
+            select(asset_contents.c.raw_text).where(
+                asset_contents.c.asset_id == asset["id"],
+            )
+        )
+    assert len(indexed) >= 7000
+    [context] = requests
+    public_excerpt = context["content_excerpt"]
+    assert public_excerpt.startswith(intro) and public_excerpt.endswith(conclusion)
+    assert 0 < len(public_excerpt) < 4000
+    assert context["allowed_top_folders"] == folders[: len(context["allowed_top_folders"])]
+    assert 0 < len(context["allowed_top_folders"]) < len(folders)
+    assert all(
+        used <= limit for used, limit in zip(input_usage(context), INPUT_LIMIT["L2"], strict=True)
+    )
+
+    with pytest.raises(ApiError) as rejected:
+        worker.runner.agy.analyze(L2, {**context, "content_excerpt": indexed})
+    assert (rejected.value.status, rejected.value.code) == (413, "AI_INPUT_LIMIT")
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize(("tier", "document_count"), [("L2", 1), ("L3", 3)])
+def test_chinese_qa_keeps_each_source_within_selected_gateway_budget(
+    fake_feishu, monkeypatch, tier, document_count
+):
+    vault, worker = fake_feishu
+    find = "电机驱动芯片"
+    padding = "课件章节导读" * 21
+    first = (padding + find + "额定电压和运行条件记录" * 90)[:680]
+    second = (padding + find + "实验数据和复核意见摘要" * 90)[:680]
+    for number in range(document_count):
+        (vault.root / f"specification-{number}.pptx").write_bytes(chinese_deck(first, second))
+    vault.scan(vault.register())
+    question = ("请问这份材料记载了哪些实验条件" * 140)[:1900] + "？"
+    monkeypatch.setattr(
+        worker.runner.agy,
+        "feishu_intent",
+        lambda *args: SimpleNamespace(
+            intent="qa_with_citations",
+            query=find,
+        ),
+    )
+    captured = []
+
+    def request(path, payload, **kwargs):
+        assert path == "/feishu/qa"
+        captured.append(payload)
+        snippet = payload["snippets"][-1]
+        return bridge_output(
+            L3 if tier == "L3" else L2,
+            {
+                "status": "answered",
+                "claims": [
+                    {
+                        "text": "课件列出实验条件。",
+                        "citations": [{"snippet_id": snippet["id"], "quote": snippet["text"][:10]}],
+                    }
+                ],
+            },
+        )
+
+    monkeypatch.setattr(worker.runner.agy, "request", request)
+    feishu.act(worker, question, message="om_budget_qa", event="event_budget_qa")
+    [sent] = captured
+    model = sent.pop("model")
+    assert model == (L3 if tier == "L3" else L2)
+    assert sent["question"] == question
+    assert len(sent["snippets"]) == 2 * document_count
+    assert all(0 < len(snippet["text"]) < 600 for snippet in sent["snippets"])
+    assert all(find in snippet["text"] for snippet in sent["snippets"])
+    assert sent["snippets"][-1]["id"] == f"S{2 * document_count}"
+    assert all(
+        used <= limit for used, limit in zip(input_usage(sent), INPUT_LIMIT[tier], strict=True)
+    )
+    assert "课件列出实验条件。" in feishu.replies(worker)[-1][2]["text"]

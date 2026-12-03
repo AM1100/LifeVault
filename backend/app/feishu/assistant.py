@@ -12,7 +12,7 @@ from PIL import Image, UnidentifiedImageError
 from sqlalchemy import func, or_, select
 from starlette.datastructures import UploadFile
 
-from app.ai.gateway import SENSITIVE_TEXT
+from app.ai.gateway import SENSITIVE_TEXT, fit_input_field
 from app.ai.routing import qa_tier
 from app.core.errors import ApiError
 from app.database.engine import utcnow
@@ -617,6 +617,7 @@ class Assistant:
     def answer(self, row, question, query, matches, settings, *, authorized_once=False):
         snippets = []
         references = {}
+        anchors = []
         terms = query_tokens(search_phrase(query))
         for match in matches[:3]:
             try:
@@ -663,6 +664,10 @@ class Assistant:
                             continue
                         identifier = f"S{len(snippets) + 1}"
                         snippets.append({"id": identifier, "text": excerpt})
+                        folded = excerpt.casefold()
+                        anchors.append(
+                            next((folded.index(term) for term in terms if term in folded), 0)
+                        )
                         references[identifier] = (asset, page, is_summary)
                         usable += 1
             except (ApiError, FeishuUnavailable, OSError):
@@ -672,6 +677,28 @@ class Assistant:
             return
         tier = qa_tier(question, {asset["id"] for asset, _, _ in references.values()})
         model = settings["agy_l3_model"] if tier == "L3" else settings["agy_l2_model"]
+
+        def clip_snippets(length):
+            clipped = []
+            for snippet, anchor in zip(snippets, anchors, strict=True):
+                text = snippet["text"]
+                # Expand around the matched term, keeping any complete short snippet as-is.
+                start = max(0, min(anchor - length // 4, len(text) - length))
+                clipped.append({**snippet, "text": text[start : start + length]})
+            return clipped
+
+        # Give every selected source room in the request, including cross-document citations.
+        snippets = fit_input_field(
+            tier,
+            {"question": question},
+            "snippets",
+            max(len(snippet["text"]) for snippet in snippets),
+            clip_snippets,
+        )
+        if not snippets[0]["text"]:
+            raise ApiError(
+                413, "AI_INPUT_LIMIT", "The question leaves no room for external evidence."
+            )
         result = self.runner.agy.feishu_qa(
             model,
             {

@@ -39,6 +39,38 @@ ABORT_CODES = frozenset(
 INPUT_LIMIT = {"L2": (16_384, 4096), "L3": (32_768, 8192)}
 
 
+def input_usage(context):
+    """Measure the public text payload exactly as the hard gate does."""
+    serialized = json.dumps(
+        {key: value for key, value in context.items() if key != "image_base64"},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    ascii_count = sum(char.isascii() for char in serialized)
+    return len(serialized.encode()), (ascii_count + 2) // 3 + 2 * (len(serialized) - ascii_count)
+
+
+def input_fits(tier, context):
+    size, estimate = input_usage(context)
+    byte_limit, token_limit = INPUT_LIMIT[tier]
+    return size <= byte_limit and estimate <= token_limit
+
+
+def fit_input_field(tier, context, field, maximum, build):
+    """Keep as much of a field as fits when its serialized cost grows with length."""
+    full = build(maximum)
+    if maximum == 0 or input_fits(tier, {**context, field: full}):
+        return full
+    low, high = 0, maximum - 1
+    while low < high:
+        length = (low + high + 1) // 2
+        if input_fits(tier, {**context, field: build(length)}):
+            low = length
+        else:
+            high = length - 1
+    return build(low)
+
+
 def policy_settings(db, config):
     if db is None:
         return DEFAULTS
@@ -142,14 +174,7 @@ def prepare_context(task_type, tier, value, selected):
         raise ApiError(
             413, "AI_INPUT_LIMIT", "The image preview exceeds the external request limit."
         )
-    serialized = json.dumps(
-        {k: v for k, v in context.items() if k != "image_base64"},
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
-    size = len(serialized.encode())
-    ascii_count = sum(ch.isascii() for ch in serialized)
-    estimate = (ascii_count + 2) // 3 + 2 * (len(serialized) - ascii_count)
+    size, estimate = input_usage(context)
     byte_limit, token_limit = INPUT_LIMIT[tier]
     if size > byte_limit or estimate > token_limit:
         raise ApiError(413, "AI_INPUT_LIMIT", "The external request exceeds its input limit.")

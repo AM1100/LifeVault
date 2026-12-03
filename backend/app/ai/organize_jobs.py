@@ -6,7 +6,7 @@ from contextlib import suppress
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from app.ai.gateway import consume_permit, request_permit
+from app.ai.gateway import consume_permit, fit_input_field, input_fits, request_permit
 from app.automation.events import asset_facts, publish_for_job
 from app.core.errors import ApiError
 from app.core.organize_paths import INBOX
@@ -134,6 +134,17 @@ def encode_image_preview(guard, row) -> str | None:
     return None
 
 
+EXCERPT_LIMIT = 4000
+EXCERPT_GAP = "\n…\n"
+
+
+def head_tail(text, length):
+    if length >= len(text):
+        return text
+    tail = length // 4
+    return text[: length - tail] + (EXCERPT_GAP + text[-tail:] if tail else "")
+
+
 def analysis_context(conn, row, settings, guard=None):
     metadata_only = settings.get("ai_data_policy") == "metadata_only"
     body = (
@@ -146,8 +157,6 @@ def analysis_context(conn, row, settings, guard=None):
             or ""
         )
     )
-    if len(body) > 4000:
-        body = body[:3000] + body[-1000:]
     metadata = json.loads(row["metadata_json"])
     info = {
         key: metadata[key]
@@ -181,16 +190,37 @@ def analysis_context(conn, row, settings, guard=None):
         "mime_type": row["mime_type"][:120],
         "size_bytes": row["size_bytes"],
         "metadata": info,
-        "content_excerpt": body,
+        # Reserve some real text before spending the remaining budget on optional hints.
+        "content_excerpt": head_tail(body, 512),
         "content_empty": not body.strip() and preview is None,
         "has_visual_input": preview is not None,
-        "allowed_top_folders": settings["managed_top_folders"],
-        "existing_folders": [{"path": path[:240], "count": amount} for path, amount in folders],
-        "existing_tags": [name[:24] for name in existing_tags],
+        "allowed_top_folders": [],
+        "existing_folders": [],
+        "existing_tags": [],
         "max_folder_depth": settings["ai_max_folder_depth"],
     }
     if preview is not None:
         payload["image_base64"] = preview
+    top_folders = settings["managed_top_folders"]
+    folder_hints = [{"path": path[:240], "count": amount} for path, amount in folders]
+    tag_hints = [name[:24] for name in existing_tags]
+    payload["allowed_top_folders"] = fit_input_field(
+        "L2", payload, "allowed_top_folders", len(top_folders), lambda length: top_folders[:length]
+    )
+    payload["existing_tags"] = fit_input_field(
+        "L2", payload, "existing_tags", len(tag_hints), lambda length: tag_hints[:length]
+    )
+    payload["existing_folders"] = fit_input_field(
+        "L2", payload, "existing_folders", len(folder_hints), lambda length: folder_hints[:length]
+    )
+    if len(body) <= EXCERPT_LIMIT and input_fits("L2", {**payload, "content_excerpt": body}):
+        payload["content_excerpt"] = body
+    else:
+        maximum = max(0, min(len(body) - 1, EXCERPT_LIMIT - len(EXCERPT_GAP)))
+        payload["content_excerpt"] = fit_input_field(
+            "L2", payload, "content_excerpt", maximum, lambda length: head_tail(body, length)
+        )
+    payload["content_empty"] = not payload["content_excerpt"].strip() and preview is None
     return payload
 
 
