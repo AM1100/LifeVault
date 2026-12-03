@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 
+SQLITE_SIDECAR_SUFFIXES = ("", "-wal", "-shm", "-journal")
 VERSION = "0.1.0"
 
 
@@ -67,11 +68,28 @@ class Config:
     cors_origins: tuple[str, ...] = ()
     development: bool = True
     bind_host: str = "127.0.0.1"
+    upload_dir: Path | None = None
+
+    def __post_init__(self) -> None:
+        if self.upload_dir is None:
+            return
+        root = self.upload_dir.resolve()
+        database = self.db_path.resolve()
+        private_storage = [
+            self.thumbnail_dir.resolve(),
+            *(Path(f"{database}{suffix}") for suffix in SQLITE_SIDECAR_SUFFIXES),
+        ]
+        if any(root.is_relative_to(path) or path.is_relative_to(root) for path in private_storage):
+            raise ValueError("LIFEVAULT_UPLOAD_DIR must be separate from SQLite and thumbnails.")
+        if self.data_dir is not None and self.data_dir.resolve().is_relative_to(root):
+            raise ValueError("LIFEVAULT_UPLOAD_DIR cannot contain the LifeVault state directory.")
+        object.__setattr__(self, "upload_dir", root)
 
     @classmethod
     def from_env(cls) -> "Config":
         data_dir = Path(os.getenv("LIFEVAULT_DATA_DIR", "./data"))
         environment = os.getenv("LIFEVAULT_ENV", "development")
+        upload_dir = os.getenv("LIFEVAULT_UPLOAD_DIR")
         return cls(
             db_path=Path(os.getenv("LIFEVAULT_DB_PATH", str(data_dir / "lifevault.db"))),
             thumbnail_dir=Path(os.getenv("LIFEVAULT_THUMBNAIL_DIR", str(data_dir / "thumbnails"))),
@@ -94,6 +112,7 @@ class Config:
             ),
             development=environment == "development",
             bind_host=bind_host_from_env(),
+            upload_dir=Path(upload_dir) if upload_dir else None,
         )
 
     @property

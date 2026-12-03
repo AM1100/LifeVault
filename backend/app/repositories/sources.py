@@ -1,11 +1,11 @@
 import json
 from pathlib import Path
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, insert, select, update
 
 from app.core.errors import ApiError, missing
 from app.core.path_guard import excluded
-from app.database.engine import timestamp, utcnow
+from app.database.engine import new_id, timestamp, utcnow
 from app.models.tables import assets, data_sources, index_jobs
 from app.repositories import jobs
 from app.repositories.settings import preferences
@@ -18,6 +18,33 @@ def row(conn, source_id: str):
     if found is None:
         raise missing("source")
     return found
+
+
+def create(conn, root: Path, name: str, *, exclude_patterns=(), watch_enabled: bool = False):
+    source_id = new_id()
+    now = utcnow()
+    conn.execute(
+        insert(data_sources).values(
+            id=source_id,
+            name=name,
+            root_path=str(root),
+            watch_enabled=watch_enabled,
+            exclude_patterns_json=json.dumps(exclude_patterns),
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    return row(conn, source_id)
+
+
+def by_root(conn, root: Path):
+    return (
+        conn.execute(
+            select(data_sources).where(data_sources.c.root_path == str(root)),
+        )
+        .mappings()
+        .first()
+    )
 
 
 def payload(source, asset_count: int) -> dict:

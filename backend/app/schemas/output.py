@@ -81,6 +81,18 @@ class AssetSummary(BaseModel):
     tags: list[TagSummary]
 
 
+class UploadedFile(BaseModel):
+    filename: str
+    relative_path: str
+    size_bytes: int
+
+
+class UploadResponse(BaseModel):
+    source_id: str
+    job_id: str
+    uploaded: list[UploadedFile]
+
+
 class AssetDetail(AssetSummary):
     metadata: dict[str, JsonValue]
     page_count: int | None
@@ -159,4 +171,5 @@ class Settings(BaseModel):
     allowed_roots: list[str]
     max_file_size_mb: int
     index_max_workers: int
+    upload_enabled: bool
     version: str

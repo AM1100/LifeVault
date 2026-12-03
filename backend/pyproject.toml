@@ -9,6 +9,7 @@ dependencies = [
     "pillow>=11,<13",
     "pydantic>=2.10,<3",
     "pypdf>=5,<7",
+    "python-multipart>=0.0.34",
     "sqlalchemy>=2.0,<2.1",
     "uvicorn>=0.34,<1",
     "watchdog>=6,<7",

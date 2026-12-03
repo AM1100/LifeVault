@@ -1,12 +1,12 @@
 import json
 
 from fastapi import APIRouter, Request
-from sqlalchemy import delete, insert, update
+from sqlalchemy import delete, update
 from sqlalchemy.exc import IntegrityError
 
 from app.api.v1.dependencies import runtime
 from app.core.errors import ApiError
-from app.database.engine import new_id, utcnow
+from app.database.engine import utcnow
 from app.models.tables import data_sources
 from app.repositories import jobs, sources
 from app.repositories.assets import clear_source_search_index, remove_assets
@@ -30,22 +30,16 @@ def list_sources(request: Request):
 def create_source(body: SourceCreate, request: Request):
     state = runtime(request)
     root = state.guard.source(body.root_path)
-    now = utcnow()
-    source_id = new_id()
     try:
         with state.db.write() as conn:
-            conn.execute(
-                insert(data_sources).values(
-                    id=source_id,
-                    name=body.name,
-                    root_path=str(root),
-                    watch_enabled=body.watch_enabled,
-                    exclude_patterns_json=json.dumps(body.exclude_patterns),
-                    created_at=now,
-                    updated_at=now,
-                )
+            source = sources.create(
+                conn,
+                root,
+                body.name,
+                exclude_patterns=body.exclude_patterns,
+                watch_enabled=body.watch_enabled,
             )
-            result = sources.payload(sources.row(conn, source_id), 0)
+            result = sources.payload(source, 0)
     except IntegrityError as exc:
         raise ApiError(409, "SOURCE_EXISTS", "This root is already registered.") from exc
     state.watch.notify()

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Search, ArrowRight, FolderPlus, Activity, Clock, Eye } from 'lucide-react'
+import { Search, ArrowRight, FolderPlus, Activity, Clock, Eye, Upload } from 'lucide-react'
 import { api } from '@/lib/api'
 import {
   CATEGORY_LABELS,
@@ -18,11 +18,13 @@ import {
   FileTypeIcon,
   LoadingState,
 } from '@/components/ui/Primitives'
+import { UploadDialog } from '@/components/ui/UploadDialog'
 
 const CATEGORIES: AssetCategory[] = ['documents', 'images', 'notes', 'code', 'other']
 
 export function HomePage() {
   const [quickQ, setQuickQ] = useState('')
+  const [uploadOpen, setUploadOpen] = useState(false)
   const navigate = useNavigate()
 
   const statsQuery = useQuery({
@@ -64,6 +66,10 @@ export function HomePage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <Button size="sm" onClick={() => setUploadOpen(true)}>
+            <Upload className="w-3.5 h-3.5" />
+            上传文件
+          </Button>
           <Button size="sm" onClick={() => navigate('/settings')}>
             <FolderPlus className="w-3.5 h-3.5" />
             管理数据源
@@ -270,6 +276,7 @@ export function HomePage() {
           </section>
         </div>
       </div>
+      <UploadDialog open={uploadOpen} onClose={() => setUploadOpen(false)} />
     </div>
   )
 }

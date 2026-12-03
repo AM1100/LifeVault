@@ -13,6 +13,7 @@ import type {
   SettingsResponse,
   StatsResponse,
   Tag,
+  UploadResponse,
 } from '@/types/api'
 
 const API_BASE = '/api/v1'
@@ -52,7 +53,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method ?? 'GET').toUpperCase()
   const headers = new Headers(init.headers)
   if (!headers.has('Accept')) headers.set('Accept', 'application/json')
-  if (init.body && !headers.has('Content-Type')) {
+  if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
   if (method !== 'GET' && method !== 'HEAD' && path !== '/auth/login') {
@@ -180,6 +181,19 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ asset_ids, tag_id, action }),
       }),
+    upload: (files: File[], subdir?: string) => {
+      const form = new FormData()
+      for (const f of files) {
+        form.append('files', f)
+      }
+      if (subdir && subdir.trim()) {
+        form.append('subdir', subdir.trim())
+      }
+      return request<UploadResponse>('/assets/upload', {
+        method: 'POST',
+        body: form,
+      })
+    },
     previewUrl: (assetId: string) => `${API_BASE}/assets/${assetId}/preview`,
     thumbnailUrl: (assetId: string) => `${API_BASE}/assets/${assetId}/thumbnail`,
     downloadUrl: (assetId: string) => `${API_BASE}/assets/${assetId}/download`,

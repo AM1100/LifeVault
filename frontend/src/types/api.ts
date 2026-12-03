@@ -131,7 +131,20 @@ export interface SettingsResponse {
   allowed_roots: string[]
   max_file_size_mb: number
   index_max_workers: number
+  upload_enabled?: boolean
   version: string
+}
+
+export interface UploadFileResult {
+  filename: string
+  relative_path: string
+  size_bytes: number
+}
+
+export interface UploadResponse {
+  source_id: string
+  job_id: string
+  uploaded: UploadFileResult[]
 }
 
 export interface HealthResponse {

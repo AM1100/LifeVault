@@ -18,6 +18,7 @@ def payload(conn, state):
         "allowed_roots": list(map(str, state.guard.allowed_roots)),
         "max_file_size_mb": state.config.max_file_size_mb,
         "index_max_workers": 1,
+        "upload_enabled": state.config.upload_dir is not None,
         "version": VERSION,
     }
 

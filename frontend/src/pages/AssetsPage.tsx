@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { LayoutList, LayoutGrid, Download, Tag as TagIcon, ArrowUpDown } from 'lucide-react'
+import { LayoutList, LayoutGrid, Download, Tag as TagIcon, ArrowUpDown, Upload } from 'lucide-react'
 import { api } from '@/lib/api'
 import { CATEGORY_LABELS, formatBytes, formatCompactDate } from '@/lib/format'
 import type { AssetCategory } from '@/types/api'
@@ -15,6 +15,7 @@ import {
   LoadingState,
   TagPill,
 } from '@/components/ui/Primitives'
+import { UploadDialog } from '@/components/ui/UploadDialog'
 
 const CATEGORIES: Array<{ value: AssetCategory | ''; label: string }> = [
   { value: '', label: '全部' },
@@ -28,6 +29,7 @@ const CATEGORIES: Array<{ value: AssetCategory | ''; label: string }> = [
 export function AssetsPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list')
+  const [uploadOpen, setUploadOpen] = useState(false)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [batchTagId, setBatchTagId] = useState('')
   const queryClient = useQueryClient()
@@ -96,6 +98,10 @@ export function AssetsPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          <Button size="sm" variant="primary" onClick={() => setUploadOpen(true)}>
+            <Upload className="w-3.5 h-3.5" />
+            上传文件
+          </Button>
           <select
             aria-label="排序字段"
             value={sortBy}
@@ -356,6 +362,7 @@ export function AssetsPage() {
           </Button>
         </div>
       )}
+      <UploadDialog open={uploadOpen} onClose={() => setUploadOpen(false)} />
     </div>
   )
 }

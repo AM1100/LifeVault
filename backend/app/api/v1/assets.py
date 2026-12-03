@@ -1,8 +1,12 @@
 from typing import Literal
 
 from fastapi import APIRouter, Request
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile
 
 from app.api.v1.dependencies import FileType, Page, PageSize, SourceID, TagIDs, runtime
+from app.core.errors import ApiError
+from app.core.multipart import upload_form
 from app.models.tables import assets
 from app.repositories.assets import (
     asset_query,
@@ -13,8 +17,16 @@ from app.repositories.assets import (
     summaries,
 )
 from app.schemas.input import AssetTags, BatchTags, Category
-from app.schemas.output import AssetContent, AssetDetail, AssetSummary, BatchUpdate, PageResponse
+from app.schemas.output import (
+    AssetContent,
+    AssetDetail,
+    AssetSummary,
+    BatchUpdate,
+    PageResponse,
+    UploadResponse,
+)
 from app.services import assets as service
+from app.services.uploads import save_uploads
 
 router = APIRouter(prefix="/assets", tags=["assets"])
 
@@ -49,6 +61,64 @@ def list_assets(
 def batch_tags(body: BatchTags, request: Request):
     with runtime(request).db.write() as conn:
         return service.batch_tags(conn, body.asset_ids, body.tag_id, body.action)
+
+
+@router.post(
+    "/upload",
+    status_code=201,
+    response_model=UploadResponse,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "multipart/form-data": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["files"],
+                        "properties": {
+                            "files": {
+                                "type": "array",
+                                "items": {"type": "string", "format": "binary"},
+                            },
+                            "subdir": {"type": "string"},
+                        },
+                    },
+                },
+            },
+        },
+    },
+)
+async def upload(request: Request):
+    state = runtime(request)
+    if state.config.upload_dir is None:
+        raise ApiError(400, "UPLOAD_DISABLED", "File uploads are disabled.")
+
+    form = await upload_form(request, state.config.max_bytes)
+    try:
+        parts = form.getlist("files")
+        files = [part for part in parts if isinstance(part, UploadFile)]
+        subdir = form.get("subdir")
+        if (
+            not files
+            or len(files) != len(parts)
+            or set(form) - {"files", "subdir"}
+            or (subdir is not None and not isinstance(subdir, str))
+        ):
+            raise ApiError(
+                400, "UPLOAD_INVALID_FORM", "Send one or more files and an optional folder."
+            )
+        result = await run_in_threadpool(
+            save_uploads,
+            state.db,
+            state.guard,
+            state.config.max_bytes,
+            files,
+            subdir,
+        )
+    finally:
+        await form.close()
+    state.runner.notify()
+    return result
 
 
 @router.get("/{asset_id}", response_model=AssetDetail)

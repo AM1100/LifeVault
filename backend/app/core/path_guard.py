@@ -1,13 +1,13 @@
 import os
 import stat
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from errno import ENOENT
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import BinaryIO
 
-from app.core.config import Config
+from app.core.config import SQLITE_SIDECAR_SUFFIXES, Config
 from app.core.errors import ApiError
 
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -50,6 +50,7 @@ SENSITIVE_FILENAMES = (
     ".netrc",
     ".npmrc",
     ".pypirc",
+    ".lifevault-upload-*.part",
 )
 
 
@@ -82,11 +83,11 @@ def normalized(path: str | Path) -> Path:
 
 
 @contextmanager
-def parent_fd(path: Path) -> Iterator[tuple[int, str]]:
+def parent_fd(path: Path, *, create_missing: bool = False) -> Iterator[tuple[int, str]]:
     fd = os.open("/", DIRECTORY_FLAGS)
     try:
         for part in path.parts[1:-1]:
-            next_fd = os.open(part, DIRECTORY_FLAGS, dir_fd=fd)
+            next_fd = open_directory_at(fd, part, create_missing=create_missing)
             os.close(fd)
             fd = next_fd
         yield fd, path.name or "."
@@ -94,26 +95,37 @@ def parent_fd(path: Path) -> Iterator[tuple[int, str]]:
         os.close(fd)
 
 
+def open_directory_at(parent: int, name: str, *, create_missing: bool = False) -> int:
+    try:
+        return os.open(name, DIRECTORY_FLAGS, dir_fd=parent)
+    except FileNotFoundError:
+        if not create_missing:
+            raise
+        with suppress(FileExistsError):
+            os.mkdir(name, mode=0o700, dir_fd=parent)
+        return os.open(name, DIRECTORY_FLAGS, dir_fd=parent)
+
+
 class PathGuard:
     def __init__(self, config: Config):
         roots = [normalized(root) for root in config.allowed_roots]
         if any(not root.is_absolute() for root in roots):
             raise ValueError("LIFEVAULT_ALLOWED_ROOTS requires absolute paths")
-        self.allowed_roots = tuple(
-            dict.fromkeys(path.resolve() for path in roots if not sensitive(path))
-        )
+        canonical = [path.resolve() for path in roots if not sensitive(path)]
+        self.upload_root = config.upload_dir
+        if self.upload_root is not None:
+            if sensitive(self.upload_root) or any(
+                root != self.upload_root and root.is_relative_to(self.upload_root)
+                for root in canonical
+            ):
+                raise ValueError("LIFEVAULT_UPLOAD_DIR overlaps a protected source path.")
+            canonical.append(self.upload_root)
+        self.allowed_roots = tuple(dict.fromkeys(canonical))
         self.lexical_roots = (*self.allowed_roots, *(path for path in roots if not sensitive(path)))
-        data_dir = config.data_dir
-        self.private_dirs = (
-            (config.thumbnail_dir.resolve(), data_dir.resolve())
-            if data_dir
-            else (config.thumbnail_dir.resolve(),)
-        )
+        self.state_root = config.data_dir.resolve() if config.data_dir else None
         self.cache_root = config.thumbnail_dir.resolve()
         db_path = config.db_path.resolve()
-        self.private_paths = {
-            Path(f"{db_path}{suffix}") for suffix in ("", "-wal", "-shm", "-journal")
-        }
+        self.private_paths = {Path(f"{db_path}{suffix}") for suffix in SQLITE_SIDECAR_SUFFIXES}
         if any(root.is_relative_to(self.cache_root) for root in self.allowed_roots):
             raise ValueError("The thumbnail directory cannot contain an allowed source root.")
 
@@ -122,7 +134,24 @@ class PathGuard:
             self.cache_root.is_relative_to(root)
             or root.is_relative_to(self.cache_root)
             or any(path.is_relative_to(root) for path in self.private_paths)
+            or (
+                self.upload_root is not None
+                and root != self.upload_root
+                and self.upload_root.is_relative_to(root)
+            )
         )
+
+    @contextmanager
+    def open_upload_root(self, *, create_missing: bool = False) -> Iterator[int]:
+        root = self.upload_root
+        if root is None:
+            raise ApiError(400, "UPLOAD_DISABLED", "File uploads are disabled.")
+        with parent_fd(root, create_missing=create_missing) as (parent, name):
+            fd = open_directory_at(parent, name, create_missing=create_missing)
+            try:
+                yield fd
+            finally:
+                os.close(fd)
 
     @staticmethod
     def canonical(path: Path) -> Path:
@@ -142,7 +171,12 @@ class PathGuard:
         if (
             sensitive(path)
             or path in self.private_paths
-            or any(path.is_relative_to(root) for root in self.private_dirs)
+            or path.is_relative_to(self.cache_root)
+            or (
+                self.state_root is not None
+                and path.is_relative_to(self.state_root)
+                and (self.upload_root is None or not path.is_relative_to(self.upload_root))
+            )
         ):
             raise ApiError(403, "PATH_EXCLUDED", "Requested path is excluded.")
 

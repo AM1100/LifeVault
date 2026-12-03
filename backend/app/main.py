@@ -79,6 +79,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             db.migrate()
             reconcile_policy(db, guard)
             guard.cache_root.mkdir(parents=True, exist_ok=True)
+            if guard.upload_root is not None:
+                with guard.open_upload_root(create_missing=True):
+                    pass
             app.state.config = config
             app.state.db = db
             app.state.guard = guard
