@@ -18,6 +18,7 @@ import {
   LoadingState,
   TagPill,
 } from '@/components/ui/Primitives'
+import { TagFilterPopover } from '@/components/ui/TagFilterPopover'
 
 const CATEGORIES: Array<{ value: AssetCategory | ''; label: string }> = [
   { value: '', label: '全部类型' },
@@ -162,18 +163,11 @@ export function SearchPage() {
           </button>
         ))}
 
-        {(tagsQuery.data ?? []).slice(0, 8).map((tag) => {
-          const active = urlTag === tag.id
-          return (
-            <TagPill
-              key={tag.id}
-              name={tag.name}
-              color={tag.color}
-              active={active}
-              onClick={() => updateParams({ tag_ids: active ? null : tag.id, page: '1' })}
-            />
-          )
-        })}
+        <TagFilterPopover
+          tags={tagsQuery.data ?? []}
+          value={urlTag}
+          onChange={(tagId) => updateParams({ tag_ids: tagId, page: '1' })}
+        />
       </div>
 
       {/* Results Area */}

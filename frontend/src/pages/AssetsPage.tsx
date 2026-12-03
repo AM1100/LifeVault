@@ -18,6 +18,7 @@ import {
   TagPill,
 } from '@/components/ui/Primitives'
 import { UploadDialog } from '@/components/ui/UploadDialog'
+import { TagFilterPopover } from '@/components/ui/TagFilterPopover'
 
 const CATEGORIES: Array<{ value: AssetCategory | ''; label: string }> = [
   { value: '', label: '全部' },
@@ -239,18 +240,11 @@ export function AssetsPage() {
             {c.label}
           </button>
         ))}
-        {(tagsQuery.data ?? []).map((t) => {
-          const active = tagIds === t.id
-          return (
-            <TagPill
-              key={t.id}
-              name={t.name}
-              color={t.color}
-              active={active}
-              onClick={() => updateParam({ tag_ids: active ? null : t.id, page: '1' })}
-            />
-          )
-        })}
+        <TagFilterPopover
+          tags={tagsQuery.data ?? []}
+          value={tagIds}
+          onChange={(tagId) => updateParam({ tag_ids: tagId, page: '1' })}
+        />
       </div>
 
       {/* Batch Toolbar */}
