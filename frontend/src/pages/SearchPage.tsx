@@ -8,7 +8,7 @@ import {
   formatCompactDate,
   parseHighlightedSnippet,
 } from '@/lib/format'
-import type { AssetCategory } from '@/types/api'
+import type { AssetCategory, SearchMode } from '@/types/api'
 import {
   Badge,
   Button,
@@ -31,6 +31,7 @@ const CATEGORIES: Array<{ value: AssetCategory | ''; label: string }> = [
 export function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const urlQ = searchParams.get('q') ?? ''
+  const urlMode = (searchParams.get('mode') ?? 'hybrid') as SearchMode
   const urlCat = (searchParams.get('category') ?? '') as AssetCategory | ''
   const urlTag = searchParams.get('tag_ids') ?? ''
   const urlPage = Math.max(1, Number(searchParams.get('page') ?? '1') || 1)
@@ -47,10 +48,11 @@ export function SearchPage() {
   })
 
   const searchQuery = useQuery({
-    queryKey: ['search', urlQ, urlCat, urlTag, urlPage],
+    queryKey: ['search', urlQ, urlMode, urlCat, urlTag, urlPage],
     queryFn: () =>
       api.search({
         q: urlQ,
+        mode: urlMode,
         category: urlCat || undefined,
         tag_ids: urlTag || undefined,
         page: urlPage,
@@ -75,11 +77,34 @@ export function SearchPage() {
 
   return (
     <div className="max-w-4xl mx-auto px-5 py-5 space-y-4">
-      <div>
-        <h1 className="text-[17px] font-semibold tracking-tight">全文搜索</h1>
-        <p className="text-[12px] text-[var(--text-muted)]">
-          基于 SQLite FTS5 + jieba 分词，支持中英文、双字短词与文件名/正文联合检索
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-[17px] font-semibold tracking-tight">智能混合搜索</h1>
+          <p className="text-[12px] text-[var(--text-muted)]">
+            FTS5 + jieba 关键词检索与本地向量语义混合排序 · 模型不可用时自动无缝退回全文检索
+          </p>
+        </div>
+        <div
+          className="inline-flex rounded-md border p-0.5 text-[12px]"
+          style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-strong)' }}
+        >
+          {(
+            [
+              ['hybrid', '混合'],
+              ['keyword', '关键词'],
+              ['semantic', '语义'],
+            ] as const
+          ).map(([m, label]) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => updateParams({ mode: m, page: '1' })}
+              className={`px-2.5 h-6 rounded transition-colors ${urlMode === m ? 'bg-[var(--bg-surface-active)] text-[var(--text-primary)] font-medium' : 'text-[var(--text-muted)]'}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Search Form */}
@@ -204,6 +229,15 @@ export function SearchPage() {
                         {hit.asset.filename}
                       </span>
                       <Badge>{CATEGORY_LABELS[hit.asset.category]}</Badge>
+                      {hit.explanation && (
+                        <Badge tone={hit.explanation.match_type === 'hybrid' ? 'accent' : 'neutral'}>
+                          {hit.explanation.match_type === 'hybrid'
+                            ? '混合命中'
+                            : hit.explanation.match_type === 'semantic'
+                              ? '语义匹配'
+                              : '关键词'}
+                        </Badge>
+                      )}
                       {hit.matched_page && <Badge tone="accent">第 {hit.matched_page} 页</Badge>}
                     </div>
                     <span className="text-[11.5px] text-[var(--text-muted)] shrink-0">

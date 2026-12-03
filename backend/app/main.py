@@ -1,16 +1,28 @@
 import logging
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy import select, update
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.middleware.cors import CORSMiddleware
 
-from app.api.v1 import assets, auth, jobs, search, settings, sources, system, tags
+from app.api.v1 import (
+    assets,
+    auth,
+    backups,
+    duplicates,
+    jobs,
+    models,
+    ocr,
+    search,
+    settings,
+    sources,
+    storage,
+    system,
+    tags,
+)
 from app.core.auth import SESSION_COOKIE, Auth
 from app.core.config import VERSION, Config, is_loopback
 from app.core.errors import ApiError
@@ -19,9 +31,8 @@ from app.core.path_guard import PathGuard
 from app.database.engine import Database
 from app.indexer.runner import JobRunner
 from app.indexer.watch import WatchManager
-from app.models.tables import data_sources
-from app.repositories import sources as source_repository
-from app.repositories.assets import remove_assets
+from app.services.backups import BackupService
+from app.services.source_policy import reconcile_policy
 
 PREFIX = "/api/v1"
 PUBLIC = {("GET", f"{PREFIX}/health"), ("POST", f"{PREFIX}/auth/login")}
@@ -40,27 +51,6 @@ class QueryRedaction(logging.Filter):
 
 def response_for(exc: ApiError):
     return JSONResponse(exc.envelope, status_code=exc.status, headers=exc.headers)
-
-
-def reconcile_policy(db, guard):
-    with db.write() as conn:
-        records = conn.execute(select(data_sources)).mappings().all()
-        if any(guard.overlaps_writable_storage(Path(source["root_path"])) for source in records):
-            raise ValueError("LifeVault's writable storage overlaps a registered source.")
-        for source in records:
-            try:
-                guard.source(source["root_path"], registered=True)
-            except ApiError as exc:
-                if exc.status in {400, 403}:
-                    conn.execute(
-                        update(data_sources)
-                        .where(
-                            data_sources.c.id == source["id"],
-                        )
-                        .values(enabled=False)
-                    )
-                    source_repository.cancel_active(conn, source["id"])
-            remove_assets(conn, source_repository.stale_paths(conn, source, guard))
 
 
 def create_app(config: Config | None = None) -> FastAPI:
@@ -85,6 +75,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             app.state.config = config
             app.state.db = db
             app.state.guard = guard
+            app.state.backups = BackupService(db, config.backup_dir, guard)
             app.state.auth = Auth(db, config)
             app.state.auth.bootstrap()
             app.state.runner = JobRunner(db, config, guard)
@@ -176,7 +167,21 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     app.add_middleware(SecurityHeadersMiddleware, api_prefix=PREFIX)
 
-    for module in (system, auth, sources, assets, search, tags, jobs, settings):
+    for module in (
+        system,
+        auth,
+        sources,
+        assets,
+        search,
+        tags,
+        jobs,
+        settings,
+        storage,
+        duplicates,
+        backups,
+        models,
+        ocr,
+    ):
         app.include_router(module.router, prefix=PREFIX)
 
     access_logger = logging.getLogger("uvicorn.access")

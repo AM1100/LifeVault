@@ -2,14 +2,20 @@ import logging
 from threading import Event, Thread
 from time import monotonic
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
+from app.ai.embedder import TextModels
+from app.ai.embedding_jobs import run_embeddings
+from app.ai.ocr_jobs import initialize_catalog, run_ocr
 from app.core.errors import ApiError
+from app.core.source_mount import MountProblem
 from app.database.engine import utcnow
+from app.extractors.ocr import OCRWorker
 from app.extractors.worker import ParseWorker
 from app.indexer.scanner import JobStopped, Scanner
-from app.models.tables import index_jobs
-from app.repositories import jobs
+from app.models.tables import assets, data_sources, index_jobs
+from app.repositories import jobs, sources
+from app.services.duplicates import duplicate_hashes, eligible_assets
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +24,8 @@ class JobRunner:
     def __init__(self, db, config, guard):
         self.db = db
         self.parser = ParseWorker(config.parse_timeout_seconds)
+        self.ocr_worker = OCRWorker(config.parse_timeout_seconds)
+        self.text_models = TextModels(config.models_dir)
         self.scanner = Scanner(db, config, guard, self.parser)
         self.stop_signal = Event()
         self.work = Event()
@@ -25,6 +33,7 @@ class JobRunner:
 
     def start(self):
         with self.db.write() as conn:
+            initialize_catalog(conn)
             jobs.requeue_running(conn)
         self.scanner.prune_thumbnails()
         self.thread.start()
@@ -51,29 +60,34 @@ class JobRunner:
                 self.work.wait(1)
         finally:
             self.parser.stop()
+            self.ocr_worker.stop()
 
     def claim(self):
         with self.db.read() as conn:
             pending = conn.scalar(
-                select(index_jobs.c.id)
-                .where(
-                    index_jobs.c.status == "pending",
-                )
-                .order_by(index_jobs.c.created_at, index_jobs.c.id)
-                .limit(1)
+                select(index_jobs.c.id).where(index_jobs.c.status == "pending").limit(1)
             )
-        if not pending:
+        if pending is None:
             return None
         with self.db.write() as conn:
-            claimed = conn.execute(
-                update(index_jobs)
-                .where(
-                    index_jobs.c.id == pending,
-                    index_jobs.c.status == "pending",
+            next_id = (
+                select(index_jobs.c.id)
+                .where(index_jobs.c.status == "pending")
+                .order_by(
+                    index_jobs.c.priority,
+                    index_jobs.c.created_at,
+                    index_jobs.c.id,
                 )
-                .values(status="scanning", started_at=utcnow())
+                .limit(1)
+                .scalar_subquery()
             )
-            return jobs.row(conn, pending) if claimed.rowcount else None
+            claimed = conn.scalar(
+                update(index_jobs)
+                .where(index_jobs.c.id == next_id)
+                .values(status="scanning", started_at=utcnow())
+                .returning(index_jobs.c.id)
+            )
+            return jobs.row(conn, claimed) if claimed else None
 
     def execute(self, job):
         last_checked = 0.0
@@ -89,7 +103,20 @@ class JobRunner:
                 last_checked = now
 
         try:
-            self.scanner.run(job, cancel_if_stopped)
+            if job["job_type"] in {"scan", "reindex"}:
+                self.scanner.run(job, cancel_if_stopped)
+            elif job["job_type"] == "dedup":
+                self.run_dedup(job)
+            elif job["job_type"] == "embed_text":
+                run_embeddings(self, job, cancel_if_stopped)
+            elif job["job_type"] == "ocr":
+                run_ocr(self, job, cancel_if_stopped)
+            else:
+                raise ApiError(
+                    409,
+                    "JOB_TYPE_UNAVAILABLE",
+                    "This job type requires an AI engine that is not available.",
+                )
         except JobStopped:
             return
         except Exception as exc:
@@ -105,5 +132,32 @@ class JobRunner:
                     )
                     .values(status="failed", error_message=message, finished_at=utcnow())
                 )
-                if not failed.rowcount:
-                    return
+                if failed.rowcount and job["job_type"] == "ocr":
+                    jobs.interrupt_ocr(conn, job["id"], "failed", message)
+                if failed.rowcount and isinstance(exc, MountProblem):
+                    conn.execute(
+                        update(data_sources)
+                        .where(
+                            data_sources.c.id == job["source_id"],
+                        )
+                        .values(status=exc.source_status, last_error=exc.message)
+                    )
+
+    def run_dedup(self, job):
+        with self.db.write() as conn:
+            self.scanner.require_running(conn, job["id"])
+            sources.require_enabled(sources.row(conn, job["source_id"]))
+            eligible = eligible_assets(job["source_id"])
+            duplicates = eligible.where(assets.c.sha256.in_(duplicate_hashes(eligible)))
+            count = conn.scalar(select(func.count()).select_from(duplicates.subquery()))
+            conn.execute(
+                update(index_jobs)
+                .where(index_jobs.c.id == job["id"])
+                .values(
+                    status="completed",
+                    finished_at=utcnow(),
+                    total_files=count,
+                    processed_files=count,
+                    succeeded_files=count,
+                )
+            )

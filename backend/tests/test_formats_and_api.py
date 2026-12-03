@@ -134,7 +134,7 @@ def test_settings_tags_and_stats_endpoints(vault):
     client, headers = vault.client, vault.csrf
     initial = client.get(f"{API}/settings").json()
     assert initial["theme"] == "dark"
-    assert initial["index_max_workers"] == 1 and initial["version"] == "0.1.0"
+    assert initial["index_max_workers"] == 1 and initial["version"] == "0.2.0"
     (vault.root / "alpha.txt").write_text("alpha beta")
     (vault.root / "beta.md").write_text("alpha gamma")
     source = vault.register()
@@ -179,9 +179,9 @@ def test_settings_tags_and_stats_endpoints(vault):
         and overview["recent_jobs"][0]["source_id"] == source
     )
     assert (
-        client.get(f"{API}/jobs", params={"source_id": source, "status": "completed"}).json()[
-            "total"
-        ]
+        client.get(
+            f"{API}/jobs", params={"source_id": source, "status": "completed", "job_type": "scan"}
+        ).json()["total"]
         == 1
     )
     assert (
@@ -233,7 +233,7 @@ def test_sqlite_pragmas_and_migration(vault):
         }
         for key, value in expected.items():
             assert conn.exec_driver_sql(f"PRAGMA {key}").scalar() == value
-        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0001"
+        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0003"
         assert "unicode61" in conn.scalar(
             text(
                 "SELECT sql FROM sqlite_master WHERE name = 'assets_fts'",

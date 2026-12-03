@@ -12,11 +12,16 @@ WORKDIR /app
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    ORT_NUM_THREADS=2 \
     LIFEVAULT_ENV=production \
     LIFEVAULT_HOST=0.0.0.0 \
     LIFEVAULT_DATA_DIR=/app/data
 
-RUN groupadd --gid 1000 lifevault \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 lifevault \
     && useradd --uid 1000 --gid 1000 --no-create-home --home-dir /app lifevault \
     && install -d -m 0750 -o lifevault -g lifevault /app/data
 

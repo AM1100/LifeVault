@@ -11,7 +11,7 @@ from watchdog.events import FileSystemEventHandler
 from watchdog.observers.polling import PollingObserverVFS
 
 from app.core.errors import ApiError
-from app.models.tables import data_sources, index_jobs
+from app.models.tables import data_sources
 from app.repositories import jobs, sources
 
 logger = logging.getLogger(__name__)
@@ -107,19 +107,7 @@ class WatchManager:
                 .all()
             )
             for source in watched:
-                try:
-                    sources.policy(conn, self.guard, source)
-                except ApiError:
-                    continue
-                pending = conn.scalar(
-                    select(index_jobs.c.id)
-                    .where(
-                        index_jobs.c.source_id == source["id"],
-                        index_jobs.c.status == "pending",
-                    )
-                    .limit(1)
-                )
-                if not pending:
+                if not jobs.pending(conn, source["id"], "scan"):
                     jobs.queue(conn, source["id"], "incremental")
                     created = True
         if created:

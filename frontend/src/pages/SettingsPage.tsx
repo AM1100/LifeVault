@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { FolderPlus, Play, Trash2, Sun, Moon, Shield, KeyRound } from 'lucide-react'
+import { FolderPlus, Play, Trash2, Sun, Moon, Shield, KeyRound, DatabaseBackup, Cpu, CheckCircle2, RotateCcw } from 'lucide-react'
 import { api } from '@/lib/api'
-import { formatDateTime } from '@/lib/format'
+import { formatBytes, formatDateTime } from '@/lib/format'
 import { useTheme } from '@/hooks/useTheme'
 import { useToast } from '@/hooks/useToast'
 import {
@@ -35,6 +35,53 @@ export function SettingsPage() {
   const settingsQuery = useQuery({
     queryKey: ['settings'],
     queryFn: () => api.settings.get(),
+  })
+
+  const backupsQuery = useQuery({
+    queryKey: ['backups'],
+    queryFn: () => api.backups.list(),
+  })
+
+  const modelsQuery = useQuery({
+    queryKey: ['ai-models'],
+    queryFn: () => api.models.list(),
+  })
+
+  const createBackup = useMutation({
+    mutationFn: () => api.backups.create(),
+    onSuccess: () => {
+      toast('SQLite WAL 安全备份已创建并校验通过', 'success')
+      void queryClient.invalidateQueries({ queryKey: ['backups'] })
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : '创建备份失败', 'error'),
+  })
+
+  const verifyBackup = useMutation({
+    mutationFn: (id: string) => api.backups.verify(id),
+    onSuccess: (res) => {
+      toast(`备份完整性校验：${res.integrity_status}`, res.integrity_status === 'ok' ? 'success' : 'error')
+      void queryClient.invalidateQueries({ queryKey: ['backups'] })
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : '校验失败', 'error'),
+  })
+
+  const restoreBackup = useMutation({
+    mutationFn: (id: string) => api.backups.restore(id),
+    onSuccess: () => {
+      toast('已安全恢复数据库（恢复前已自动保存快照）', 'success')
+      void queryClient.invalidateQueries()
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : '恢复失败', 'error'),
+  })
+
+  const toggleModel = useMutation({
+    mutationFn: ({ id, enable }: { id: string; enable: boolean }) =>
+      enable ? api.models.enable(id) : api.models.disable(id),
+    onSuccess: () => {
+      toast('本地模型状态已更新', 'success')
+      void queryClient.invalidateQueries({ queryKey: ['ai-models'] })
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : '操作失败', 'error'),
   })
 
   const createSource = useMutation({
@@ -263,6 +310,94 @@ export function SettingsPage() {
             更新密码
           </Button>
         </form>
+      </section>
+
+      {/* Database Backup & Restore */}
+      <section
+        className="rounded-lg border p-4 space-y-3"
+        style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <DatabaseBackup className="w-4 h-4 text-[var(--accent)]" />
+            <div>
+              <h2 className="text-[13.5px] font-semibold">SQLite WAL 在线备份与恢复</h2>
+              <p className="text-[11.5px] text-[var(--text-muted)]">
+                使用 SQLite 在线备份 API，恢复前自动留安全快照，绝不静默覆盖
+              </p>
+            </div>
+          </div>
+          <Button size="sm" variant="primary" disabled={createBackup.isPending} onClick={() => createBackup.mutate()}>
+            立即备份
+          </Button>
+        </div>
+        {(backupsQuery.data ?? []).length === 0 ? (
+          <div className="text-[12px] text-[var(--text-muted)]">暂无备份记录，点击「立即备份」生成首个安全快照。</div>
+        ) : (
+          <div className="divide-y border rounded-md overflow-hidden" style={{ borderColor: 'var(--border-subtle)' }}>
+            {(backupsQuery.data ?? []).map((b) => (
+              <div key={b.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                <div className="min-w-0">
+                  <div className="font-mono truncate">{b.filename}</div>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {formatBytes(b.size_bytes)} · {formatDateTime(b.created_at)} · 完整性：{b.integrity_status}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button size="sm" variant="ghost" onClick={() => verifyBackup.mutate(b.id)}>
+                    <CheckCircle2 className="w-3.5 h-3.5" /> 校验
+                  </Button>
+                  <Button size="sm" variant="danger" onClick={() => restoreBackup.mutate(b.id)}>
+                    <RotateCcw className="w-3.5 h-3.5" /> 恢复
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Local AI Model Manager */}
+      <section
+        className="rounded-lg border p-4 space-y-3"
+        style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex items-center gap-2">
+          <Cpu className="w-4 h-4 text-[var(--accent)]" />
+          <div>
+            <h2 className="text-[13.5px] font-semibold">本地 AI / OCR 模型管理</h2>
+            <p className="text-[11.5px] text-[var(--text-muted)]">
+              按需启用、单模型互斥加载、不自动下载大模型、不调用外部云端 API
+            </p>
+          </div>
+        </div>
+        {(modelsQuery.data ?? []).length === 0 ? (
+          <div className="text-[12px] text-[var(--text-muted)]">暂无已注册模型。</div>
+        ) : (
+          <div className="divide-y border rounded-md overflow-hidden" style={{ borderColor: 'var(--border-subtle)' }}>
+            {(modelsQuery.data ?? []).map((m) => (
+              <div key={m.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                <div>
+                  <div className="flex items-center gap-2 font-medium">
+                    <span>{m.name}</span>
+                    <Badge>{m.model_type}</Badge>
+                    <Badge tone={m.enabled ? 'success' : 'neutral'}>{m.status}</Badge>
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)] font-mono">
+                    v{m.version} · {m.loaded ? '已加载' : '未常驻内存'}
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant={m.enabled ? 'secondary' : 'primary'}
+                  onClick={() => toggleModel.mutate({ id: m.id, enable: !m.enabled })}
+                >
+                  {m.enabled ? '停用' : '启用'}
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* System Runtime Info */}

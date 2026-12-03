@@ -5,7 +5,7 @@ from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 
 SQLITE_SIDECAR_SUFFIXES = ("", "-wal", "-shm", "-journal")
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 def env_bool(name: str, default: bool) -> bool:
@@ -53,6 +53,10 @@ def is_loopback(host: str) -> bool:
     return address.is_loopback
 
 
+def overlap(first: Path, second: Path) -> bool:
+    return first.is_relative_to(second) or second.is_relative_to(first)
+
+
 @dataclass(frozen=True)
 class Config:
     db_path: Path
@@ -69,18 +73,32 @@ class Config:
     development: bool = True
     bind_host: str = "127.0.0.1"
     upload_dir: Path | None = None
+    backup_dir: Path | None = None
+    models_dir: Path | None = None
 
     def __post_init__(self) -> None:
-        if self.upload_dir is None:
-            return
-        root = self.upload_dir.resolve()
+        state = self.data_dir or self.db_path.parent
+        backups = (self.backup_dir or state / "backups").resolve()
+        models = (self.models_dir or state / "models").resolve()
         database = self.db_path.resolve()
         private_storage = [
             self.thumbnail_dir.resolve(),
             *(Path(f"{database}{suffix}") for suffix in SQLITE_SIDECAR_SUFFIXES),
         ]
-        if any(root.is_relative_to(path) or path.is_relative_to(root) for path in private_storage):
-            raise ValueError("LIFEVAULT_UPLOAD_DIR must be separate from SQLite and thumbnails.")
+        for name, root in (("LIFEVAULT_BACKUP_DIR", backups), ("LIFEVAULT_MODELS_DIR", models)):
+            if any(overlap(root, path) for path in private_storage):
+                raise ValueError(f"{name} must be separate from SQLite and thumbnails.")
+            private_storage.append(root)
+        object.__setattr__(self, "backup_dir", backups)
+        object.__setattr__(self, "models_dir", models)
+
+        if self.upload_dir is None:
+            return
+        root = self.upload_dir.resolve()
+        if any(overlap(root, path) for path in private_storage):
+            raise ValueError(
+                "LIFEVAULT_UPLOAD_DIR must be separate from SQLite and thumbnails, backups and models."
+            )
         if self.data_dir is not None and self.data_dir.resolve().is_relative_to(root):
             raise ValueError("LIFEVAULT_UPLOAD_DIR cannot contain the LifeVault state directory.")
         object.__setattr__(self, "upload_dir", root)
@@ -90,6 +108,8 @@ class Config:
         data_dir = Path(os.getenv("LIFEVAULT_DATA_DIR", "./data"))
         environment = os.getenv("LIFEVAULT_ENV", "development")
         upload_dir = os.getenv("LIFEVAULT_UPLOAD_DIR")
+        backup_dir = os.getenv("LIFEVAULT_BACKUP_DIR")
+        models_dir = os.getenv("LIFEVAULT_MODELS_DIR")
         return cls(
             db_path=Path(os.getenv("LIFEVAULT_DB_PATH", str(data_dir / "lifevault.db"))),
             thumbnail_dir=Path(os.getenv("LIFEVAULT_THUMBNAIL_DIR", str(data_dir / "thumbnails"))),
@@ -113,6 +133,8 @@ class Config:
             development=environment == "development",
             bind_host=bind_host_from_env(),
             upload_dir=Path(upload_dir) if upload_dir else None,
+            backup_dir=Path(backup_dir) if backup_dir else None,
+            models_dir=Path(models_dir) if models_dir else None,
         )
 
     @property

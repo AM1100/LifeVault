@@ -1,17 +1,24 @@
 import type {
+  AiModelInfo,
   AssetCategory,
   AssetContentResponse,
   AssetDetail,
   AssetSummary,
   AuthResponse,
+  BackupRecord,
   DataSource,
   DataSourceListResponse,
+  DuplicatesResponse,
   HealthResponse,
   IndexJob,
+  OcrOverviewResponse,
   PaginatedResponse,
+  SearchHistoryItem,
+  SearchMode,
   SearchResponse,
   SettingsResponse,
   StatsResponse,
+  StorageSourceStatus,
   Tag,
   UploadResponse,
 } from '@/types/api'
@@ -210,6 +217,7 @@ export const api = {
 
   search: (params: {
     q: string
+    mode?: SearchMode
     category?: AssetCategory | ''
     file_type?: string
     source_id?: string
@@ -219,6 +227,61 @@ export const api = {
     page?: number
     page_size?: number
   }) => request<SearchResponse>(`/search${toQuery(params)}`),
+
+  searchHistory: {
+    list: () =>
+      request<{ items: SearchHistoryItem[] } | SearchHistoryItem[]>('/search/history').then((r) =>
+        Array.isArray(r) ? r : r.items,
+      ),
+    clear: () => request<void>('/search/history', { method: 'DELETE' }),
+  },
+
+  storage: {
+    status: () =>
+      request<{ items: StorageSourceStatus[] } | StorageSourceStatus[]>('/storage/status').then((r) =>
+        Array.isArray(r) ? r : r.items,
+      ),
+  },
+
+  duplicates: {
+    list: () => request<DuplicatesResponse>('/duplicates'),
+    exportUrl: (format: 'json' | 'csv' = 'csv') => `${API_BASE}/duplicates/export?format=${format}`,
+  },
+
+  ocr: {
+    status: () => request<OcrOverviewResponse>('/ocr/status'),
+    runAsset: (assetId: string) => request<IndexJob>(`/ocr/assets/${assetId}`, { method: 'POST' }),
+    runBatch: (sourceId?: string) =>
+      request<IndexJob>('/ocr/batch', {
+        method: 'POST',
+        body: JSON.stringify(sourceId ? { source_id: sourceId } : {}),
+      }),
+  },
+
+  backups: {
+    list: () =>
+      request<{ items: BackupRecord[] } | BackupRecord[]>('/backups').then((r) =>
+        Array.isArray(r) ? r : r.items,
+      ),
+    create: () => request<BackupRecord>('/backups', { method: 'POST' }),
+    verify: (backupId: string) =>
+      request<{ id: string; integrity_status: string }>(`/backups/${backupId}/verify`, { method: 'POST' }),
+    restore: (backupId: string) =>
+      request<{ restored: boolean; safety_backup_id?: string }>(`/backups/${backupId}/restore`, {
+        method: 'POST',
+        body: JSON.stringify({ confirm: true }),
+      }),
+  },
+
+  models: {
+    list: () =>
+      request<{ items: AiModelInfo[] } | AiModelInfo[]>('/models').then((r) =>
+        Array.isArray(r) ? r : r.items,
+      ),
+    enable: (modelId: string) => request<AiModelInfo>(`/models/${modelId}/enable`, { method: 'POST' }),
+    disable: (modelId: string) => request<AiModelInfo>(`/models/${modelId}/disable`, { method: 'POST' }),
+    unload: (modelId: string) => request<AiModelInfo>(`/models/${modelId}/unload`, { method: 'POST' }),
+  },
 
   tags: {
     list: () => request<{ items: Tag[] } | Tag[]>('/tags').then((r) => (Array.isArray(r) ? r : r.items)),
@@ -235,6 +298,8 @@ export const api = {
     get: (jobId: string) => request<IndexJob>(`/jobs/${jobId}`),
     cancel: (jobId: string) => request<IndexJob>(`/jobs/${jobId}/cancel`, { method: 'POST' }),
     retry: (jobId: string) => request<IndexJob>(`/jobs/${jobId}/retry`, { method: 'POST' }),
+    pause: (jobId: string) => request<IndexJob>(`/jobs/${jobId}/pause`, { method: 'POST' }),
+    resume: (jobId: string) => request<IndexJob>(`/jobs/${jobId}/resume`, { method: 'POST' }),
   },
 
   settings: {

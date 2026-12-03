@@ -112,6 +112,17 @@ def content_payload(conn, asset):
 def detail(conn, asset, upload_root=None):
     metadata = json.loads(asset["metadata_json"])
     content = content_payload(conn, asset)
+    ocr = (
+        conn.execute(
+            select(
+                asset_contents.c.text_source,
+                asset_contents.c.ocr_status,
+                asset_contents.c.ocr_error,
+            ).where(asset_contents.c.asset_id == asset["id"])
+        )
+        .mappings()
+        .first()
+    )
     metadata.pop("truncated", None)
     metadata.pop("_ctime_ns", None)
     return {
@@ -121,6 +132,7 @@ def detail(conn, asset, upload_root=None):
         "exif": metadata.get("exif"),
         "error_message": asset["error_message"],
         "content_summary": content["content"][:240],
+        **(ocr or {}),
         "created_at": timestamp(asset["created_at"]),
         "updated_at": timestamp(asset["updated_at"]),
     }

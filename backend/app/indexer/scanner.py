@@ -10,8 +10,10 @@ from pathlib import Path
 
 from sqlalchemy import select, update
 
+from app.ai.embedding_jobs import queue_new_embeddings
 from app.core.errors import ApiError
 from app.core.path_guard import DIRECTORY_FLAGS, parent_fd
+from app.core.source_mount import EMPTY_ROOT_ERROR, MountProblem, access_problem, source_mount
 from app.database.engine import new_id, utcnow
 from app.extractors.base import Extraction
 from app.extractors.formats import asset_type
@@ -96,7 +98,8 @@ class Scanner:
     def snapshot(self, source_id: str, check_cancel: Callable):
         with self.db.read() as conn:
             source = sources.row(conn, source_id)
-            root, patterns = sources.policy(conn, self.guard, source)
+            sources.require_enabled(source)
+            patterns = sources.patterns(conn, source)
             prior = {
                 row["relative_path"]: row
                 for row in conn.execute(
@@ -105,7 +108,20 @@ class Scanner:
                     )
                 ).mappings()
             }
-        files, obscured = self.guard.walk(root, patterns, check_cancel)
+        with source_mount(self.guard, source["root_path"], source["require_sentinel"]) as (
+            root,
+            mounted,
+        ):
+            try:
+                files, obscured = self.guard.walk(root, patterns, check_cancel)
+            except (ApiError, OSError) as exc:
+                raise access_problem(exc) from exc
+            with source_mount(self.guard, source["root_path"], source["require_sentinel"]) as (
+                _,
+                checked,
+            ):
+                if not os.path.samestat(os.fstat(mounted), os.fstat(checked)):
+                    raise MountProblem("unmounted", "The source mount changed during the scan.")
         return root, patterns, prior, files, delta(files, prior, obscured)
 
     def check(self, source_id: str) -> dict:
@@ -152,6 +168,8 @@ class Scanner:
         root, patterns, prior, files, (gone, added, modified) = self.snapshot(
             source_id, check_cancel
         )
+        if prior and not files:
+            raise MountProblem("unmounted", EMPTY_ROOT_ERROR)
         renames = self.moves(root, patterns, prior, files, gone, added, check_cancel)
         changed = set(added) | set(modified)
         pending_deletions = set(gone) - set(renames.values())
@@ -220,8 +238,11 @@ class Scanner:
                 .where(data_sources.c.id == source_id)
                 .values(
                     last_scanned_at=now,
+                    status="healthy",
+                    last_error=None,
                 )
             )
+            queue_new_embeddings(conn, source_id)
 
     @staticmethod
     def require_running(conn, job_id):
