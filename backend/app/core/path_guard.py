@@ -51,6 +51,7 @@ SENSITIVE_FILENAMES = (
     ".npmrc",
     ".pypirc",
     ".lifevault-upload-*.part",
+    ".lifevault-delete-*.part",
 )
 
 
@@ -249,10 +250,21 @@ class PathGuard:
     def open_asset(self, root: Path, relative: str | Path, patterns: Sequence[str]) -> BinaryIO:
         return self.open_regular(self.target(root, relative, patterns))
 
-    def open_thumbnail(self, name: str) -> BinaryIO:
-        if Path(name).name != name or Path(name).suffix not in {".webp", ".png"}:
+    def upload_asset_path(self, relative: str) -> Path:
+        path = normalized(relative)
+        if self.upload_root is None or path.is_absolute() or path == Path("."):
+            raise ApiError(403, "DELETE_UNSAFE_PATH", "The file must be inside the upload root.")
+        target = self.upload_root / path
+        self.check(target)
+        return target
+
+    def thumbnail_path(self, name: str) -> Path:
+        if Path(name).name != name or Path(name).suffix not in {".webp", ".png"} or "\x00" in name:
             raise ApiError(404, "THUMBNAIL_NOT_FOUND", "Thumbnail not found.")
-        return self.open_regular(self.cache_root / name)
+        return self.cache_root / name
+
+    def open_thumbnail(self, name: str) -> BinaryIO:
+        return self.open_regular(self.thumbnail_path(name))
 
     @staticmethod
     @contextmanager

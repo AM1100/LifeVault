@@ -13,7 +13,7 @@ fts = table("assets_fts", column("asset_id"))
 raw = asset_contents.c.raw_text
 
 
-def search(conn, query: str, conditions: list, page: int, size: int) -> dict:
+def search(conn, query: str, conditions: list, page: int, size: int, upload_root=None) -> dict:
     started = perf_counter()
     tokens = query_tokens(query)
     rows, total, fallback = [], 0, False
@@ -65,7 +65,8 @@ def search(conn, query: str, conditions: list, page: int, size: int) -> dict:
         )
     pattern = matcher([query, *tokens])
     items = [
-        result(row, asset, pattern) for row, asset in zip(rows, summaries(conn, rows), strict=True)
+        result(row, asset, pattern)
+        for row, asset in zip(rows, summaries(conn, rows, upload_root), strict=True)
     ]
     return {
         "query": query,

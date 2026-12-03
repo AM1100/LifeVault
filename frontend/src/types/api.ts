@@ -36,6 +36,7 @@ export interface AssetSummary {
   index_status: IndexStatus
   extraction_status: ExtractionStatus
   has_thumbnail: boolean
+  deletable?: boolean
   tags: Tag[]
 }
 

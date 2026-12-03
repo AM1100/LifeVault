@@ -53,7 +53,15 @@ def filters(
     return result
 
 
-def summary(row, assigned: list[dict]) -> dict:
+def upload_source_id(conn, upload_root: Path | None) -> str | None:
+    if upload_root is None:
+        return None
+    return conn.scalar(
+        select(data_sources.c.id).where(data_sources.c.root_path == str(upload_root))
+    )
+
+
+def summary(row, assigned: list[dict], deletable: bool) -> dict:
     return {
         **{
             key: row[key]
@@ -75,10 +83,11 @@ def summary(row, assigned: list[dict]) -> dict:
         "modified_at": timestamp(row["modified_at"]),
         "has_thumbnail": row["thumbnail_path"] is not None,
         "tags": assigned,
+        "deletable": deletable,
     }
 
 
-def summaries(conn, rows) -> list[dict]:
+def summaries(conn, rows, upload_root: Path | None = None) -> list[dict]:
     grouped = defaultdict(list)
     if rows:
         query = (
@@ -93,7 +102,8 @@ def summaries(conn, rows) -> list[dict]:
         )
         for asset_id, tag_id, name, color in conn.execute(query.order_by(tags.c.name, tags.c.id)):
             grouped[asset_id].append({"id": tag_id, "name": name, "color": color})
-    return [summary(row, grouped[row["id"]]) for row in rows]
+    writable_source = upload_source_id(conn, upload_root) if rows else None
+    return [summary(row, grouped[row["id"]], row["source_id"] == writable_source) for row in rows]
 
 
 def paginate(query, conn, page: int, size: int):
@@ -132,6 +142,13 @@ def put_indexed_asset(conn, previous, values: dict, extraction, segmented: dict)
         ),
         {"asset_id": values["id"], **segmented},
     )
+
+
+def rows_for_deletion(conn, ids: list[str]):
+    rows = conn.execute(select(assets).where(assets.c.id.in_(ids))).mappings().all()
+    if len(rows) != len(ids):
+        raise missing("asset")
+    return rows
 
 
 def remove_assets(conn, ids: list[str]) -> None:

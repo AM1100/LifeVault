@@ -69,6 +69,10 @@ class AssetTags(Input):
     tag_ids: list[Identifier] = Field(max_length=100)
 
 
+class BatchDelete(Input):
+    asset_ids: list[Identifier] = Field(min_length=1, max_length=500)
+
+
 class BatchTags(Input):
     asset_ids: list[Identifier] = Field(min_length=1, max_length=500)
     tag_id: Identifier

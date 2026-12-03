@@ -3,13 +3,14 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { ArrowLeft, Download, Plus, FileWarning, ExternalLink } from 'lucide-react'
+import { ArrowLeft, Download, Plus, FileWarning, ExternalLink, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { CATEGORY_LABELS, formatBytes, formatDateTime } from '@/lib/format'
 import { useToast } from '@/hooks/useToast'
 import {
   Badge,
   Button,
+  Dialog,
   ErrorState,
   FileTypeIcon,
   LoadingState,
@@ -24,6 +25,7 @@ export function AssetDetailPage() {
   const queryClient = useQueryClient()
   const { toast } = useToast()
   const [selectedTagToAdd, setSelectedTagToAdd] = useState('')
+  const [deleteOpen, setDeleteOpen] = useState(false)
 
   const assetQuery = useQuery({
     queryKey: ['asset', assetId],
@@ -51,6 +53,19 @@ export function AssetDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ['tags'] })
     },
     onError: (err) => toast(err instanceof Error ? err.message : '更新标签失败', 'error'),
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: () => api.assets.remove(assetId),
+    onSuccess: () => {
+      toast('文件已删除并同步清理索引', 'success')
+      setDeleteOpen(false)
+      void queryClient.invalidateQueries({ queryKey: ['assets'] })
+      void queryClient.invalidateQueries({ queryKey: ['stats'] })
+      void queryClient.invalidateQueries({ queryKey: ['tags'] })
+      navigate('/assets', { replace: true })
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : '删除失败', 'error'),
   })
 
   const asset = assetQuery.data
@@ -125,6 +140,13 @@ export function AssetDetailPage() {
           >
             <Download className="w-3.5 h-3.5" /> 下载原文件
           </a>
+          {asset.deletable ? (
+            <Button size="sm" variant="danger" onClick={() => setDeleteOpen(true)}>
+              <Trash2 className="w-3.5 h-3.5" /> 删除文件
+            </Button>
+          ) : (
+            <Badge tone="neutral">只读源保护</Badge>
+          )}
         </div>
       </div>
 
@@ -274,6 +296,23 @@ export function AssetDetailPage() {
           )}
         </aside>
       </div>
+
+      <Dialog open={deleteOpen} title="确认删除上传文件" onClose={() => setDeleteOpen(false)}>
+        <div className="space-y-4">
+          <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
+            即将永久删除上传收件箱中的文件 <strong className="text-[var(--text-primary)]">{asset.filename}</strong>，并同步清理数据库记录、全文索引与缩略图缓存。此操作不可撤销。
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setDeleteOpen(false)} disabled={deleteMutation.isPending}>
+              取消
+            </Button>
+            <Button variant="danger" onClick={() => deleteMutation.mutate()} disabled={deleteMutation.isPending}>
+              <Trash2 className="w-3.5 h-3.5" />
+              {deleteMutation.isPending ? '正在删除…' : '确认删除'}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
     </div>
   )
 }

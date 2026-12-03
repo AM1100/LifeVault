@@ -181,6 +181,15 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ asset_ids, tag_id, action }),
       }),
+    remove: (assetId: string) =>
+      request<void>(`/assets/${assetId}`, {
+        method: 'DELETE',
+      }),
+    batchDelete: (asset_ids: string[]) =>
+      request<{ deleted: number }>('/assets/batch/delete', {
+        method: 'POST',
+        body: JSON.stringify({ asset_ids }),
+      }),
     upload: (files: File[], subdir?: string) => {
       const form = new FormData()
       for (const f of files) {

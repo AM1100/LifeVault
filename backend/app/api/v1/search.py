@@ -41,5 +41,6 @@ def search_assets(
         conditions.append(assets.c.modified_at >= start)
     if end:
         conditions.append(assets.c.modified_at <= end)
-    with runtime(request).db.read() as conn:
-        return search(conn, query, conditions, page, page_size)
+    state = runtime(request)
+    with state.db.read() as conn:
+        return search(conn, query, conditions, page, page_size, state.guard.upload_root)

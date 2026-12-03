@@ -109,13 +109,13 @@ def content_payload(conn, asset):
     }
 
 
-def detail(conn, asset):
+def detail(conn, asset, upload_root=None):
     metadata = json.loads(asset["metadata_json"])
     content = content_payload(conn, asset)
     metadata.pop("truncated", None)
     metadata.pop("_ctime_ns", None)
     return {
-        **summaries(conn, [asset])[0],
+        **summaries(conn, [asset], upload_root)[0],
         "metadata": metadata,
         "page_count": metadata.get("page_count"),
         "exif": metadata.get("exif"),
@@ -158,7 +158,7 @@ def verify_tags(conn, ids: set[str]):
         raise missing("tag")
 
 
-def replace_tags(conn, asset_id: str, ids: list[str]):
+def replace_tags(conn, asset_id: str, ids: list[str], upload_root=None):
     asset = asset_row(conn, asset_id)
     distinct = set(ids)
     verify_tags(conn, distinct)
@@ -167,7 +167,7 @@ def replace_tags(conn, asset_id: str, ids: list[str]):
         conn.execute(
             insert(asset_tags), [{"asset_id": asset_id, "tag_id": tag} for tag in distinct]
         )
-    return summaries(conn, [asset])[0]
+    return summaries(conn, [asset], upload_root)[0]
 
 
 def batch_tags(conn, ids: list[str], tag_id: str, action: str):

@@ -81,7 +81,9 @@ def stats(request: Request):
             "total_size_bytes": size,
             "active_jobs": active_jobs,
             "by_category": by_category,
-            "recent_added": summaries(conn, recent_added.mappings().all()),
-            "recent_accessed": summaries(conn, recent_accessed.mappings().all()),
+            "recent_added": summaries(conn, recent_added.mappings().all(), state.guard.upload_root),
+            "recent_accessed": summaries(
+                conn, recent_accessed.mappings().all(), state.guard.upload_root
+            ),
             "recent_jobs": [jobs.payload(job) for job in recent_jobs],
         }

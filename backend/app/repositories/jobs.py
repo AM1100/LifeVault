@@ -54,6 +54,24 @@ def queue(conn, source_id: str, mode: str) -> dict:
     return payload(row(conn, job_id))
 
 
+def requeue_running(conn, source_id: str | None = None) -> None:
+    statement = update(index_jobs).where(index_jobs.c.status.in_(RUNNING))
+    if source_id is not None:
+        statement = statement.where(index_jobs.c.source_id == source_id)
+    conn.execute(
+        statement.values(
+            status="pending",
+            started_at=None,
+            finished_at=None,
+            error_message=None,
+            total_files=0,
+            processed_files=0,
+            succeeded_files=0,
+            failed_files=0,
+        )
+    )
+
+
 def cancel(conn, job_id: str) -> dict:
     changed = conn.execute(
         update(index_jobs)

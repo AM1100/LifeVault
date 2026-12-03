@@ -1,6 +1,6 @@
 from typing import Literal
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
@@ -16,16 +16,18 @@ from app.repositories.assets import (
     paginate,
     summaries,
 )
-from app.schemas.input import AssetTags, BatchTags, Category
+from app.schemas.input import AssetTags, BatchDelete, BatchTags, Category
 from app.schemas.output import (
     AssetContent,
     AssetDetail,
     AssetSummary,
+    BatchDeleteResult,
     BatchUpdate,
     PageResponse,
     UploadResponse,
 )
 from app.services import assets as service
+from app.services.deletions import delete_assets
 from app.services.uploads import save_uploads
 
 router = APIRouter(prefix="/assets", tags=["assets"])
@@ -52,9 +54,18 @@ def list_assets(
             assets.c.id,
         )
     )
-    with runtime(request).db.read() as conn:
+    state = runtime(request)
+    with state.db.read() as conn:
         rows, total = paginate(query, conn, page, page_size)
-        return page_response(summaries(conn, rows), total, page, page_size)
+        return page_response(summaries(conn, rows, state.guard.upload_root), total, page, page_size)
+
+
+@router.post("/batch/delete", response_model=BatchDeleteResult)
+def delete_batch(body: BatchDelete, request: Request):
+    state = runtime(request)
+    count = delete_assets(state.db, state.guard, body.asset_ids)
+    state.runner.notify()
+    return {"deleted": count}
 
 
 @router.post("/batch/tags", response_model=BatchUpdate)
@@ -127,9 +138,17 @@ def detail(asset_id: str, request: Request):
     with state.db.write() as conn:
         item = asset_row(conn, asset_id)
         with service.open_original(conn, state.guard, item):
-            result = service.detail(conn, item)
+            result = service.detail(conn, item, state.guard.upload_root)
         service.record_access(conn, asset_id)
         return result
+
+
+@router.delete("/{asset_id}", status_code=204)
+def delete_one(asset_id: str, request: Request):
+    state = runtime(request)
+    delete_assets(state.db, state.guard, [asset_id])
+    state.runner.notify()
+    return Response(status_code=204)
 
 
 @router.get("/{asset_id}/content", response_model=AssetContent)
@@ -166,5 +185,6 @@ def download(asset_id: str, request: Request):
 
 @router.put("/{asset_id}/tags", response_model=AssetSummary)
 def replace_tags(asset_id: str, body: AssetTags, request: Request):
-    with runtime(request).db.write() as conn:
-        return service.replace_tags(conn, asset_id, body.tag_ids)
+    state = runtime(request)
+    with state.db.write() as conn:
+        return service.replace_tags(conn, asset_id, body.tag_ids, state.guard.upload_root)

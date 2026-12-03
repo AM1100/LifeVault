@@ -243,9 +243,6 @@ class Scanner:
         asset_id = previous["id"] if previous else new_id()
         old_thumbnail = previous["thumbnail_path"] if previous else None
         thumbnail = None
-        if extraction.thumbnail:
-            with suppress(OSError):
-                thumbnail = self.save_thumbnail(asset_id, digest, extraction)
         status = "failed" if extraction.status == "failed" else "indexed"
         values = {
             "id": asset_id,
@@ -264,7 +261,7 @@ class Scanner:
             "extraction_status": extraction.status,
             "error_message": extraction.error,
             "metadata_json": json.dumps({**extraction.metadata, "_ctime_ns": info.st_ctime_ns}),
-            "thumbnail_path": thumbnail,
+            "thumbnail_path": None,
             "created_at": previous["created_at"] if previous else now,
             "updated_at": now,
         }
@@ -276,6 +273,10 @@ class Scanner:
         try:
             with self.db.write() as conn:
                 self.require_running(conn, job["id"])
+                if extraction.thumbnail:
+                    with suppress(OSError):
+                        thumbnail = self.save_thumbnail(asset_id, digest, extraction)
+                        values["thumbnail_path"] = thumbnail
                 if stale_move:
                     remove_assets(conn, [stale_move["id"]])
                 put_indexed_asset(conn, previous, values, extraction, segmented)

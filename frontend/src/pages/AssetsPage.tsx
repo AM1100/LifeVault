@@ -1,13 +1,14 @@
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { LayoutList, LayoutGrid, Download, Tag as TagIcon, ArrowUpDown, Upload } from 'lucide-react'
+import { LayoutList, LayoutGrid, Download, Tag as TagIcon, ArrowUpDown, Upload, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { CATEGORY_LABELS, formatBytes, formatCompactDate } from '@/lib/format'
 import type { AssetCategory } from '@/types/api'
 import { useToast } from '@/hooks/useToast'
 import {
   Button,
+  Dialog,
   EmptyState,
   ErrorState,
   FileTypeIcon,
@@ -32,6 +33,7 @@ export function AssetsPage() {
   const [uploadOpen, setUploadOpen] = useState(false)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [batchTagId, setBatchTagId] = useState('')
+  const [pendingDeleteIds, setPendingDeleteIds] = useState<string[] | null>(null)
   const queryClient = useQueryClient()
   const { toast } = useToast()
 
@@ -71,6 +73,25 @@ export function AssetsPage() {
     onError: (err) => toast(err instanceof Error ? err.message : '操作失败', 'error'),
   })
 
+  const deleteMutation = useMutation({
+    mutationFn: async (ids: string[]) => {
+      if (ids.length === 1) {
+        await api.assets.remove(ids[0])
+      } else {
+        await api.assets.batchDelete(ids)
+      }
+    },
+    onSuccess: () => {
+      toast('已删除选中的上传文件并清理索引', 'success')
+      setPendingDeleteIds(null)
+      setSelectedIds([])
+      void queryClient.invalidateQueries({ queryKey: ['assets'] })
+      void queryClient.invalidateQueries({ queryKey: ['stats'] })
+      void queryClient.invalidateQueries({ queryKey: ['tags'] })
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : '删除失败', 'error'),
+  })
+
   const updateParam = (patch: Record<string, string | null>) => {
     const next = new URLSearchParams(searchParams)
     for (const [k, v] of Object.entries(patch)) {
@@ -85,6 +106,9 @@ export function AssetsPage() {
   }
 
   const items = assetsQuery.data?.items ?? []
+  const allSelectedDeletable =
+    selectedIds.length > 0 &&
+    selectedIds.every((id) => items.find((item) => item.id === id)?.deletable === true)
 
   return (
     <div className="max-w-6xl mx-auto px-5 py-5 space-y-4">
@@ -214,6 +238,15 @@ export function AssetsPage() {
             >
               移除标签
             </Button>
+            {allSelectedDeletable && (
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() => setPendingDeleteIds(selectedIds)}
+              >
+                <Trash2 className="w-3 h-3" /> 批量删除
+              </Button>
+            )}
             <Button size="sm" variant="ghost" onClick={() => setSelectedIds([])}>
               取消选择
             </Button>
@@ -295,13 +328,24 @@ export function AssetsPage() {
                     {formatCompactDate(asset.modified_at)}
                   </td>
                   <td className="py-2 pr-3 text-right">
-                    <a
-                      href={api.assets.downloadUrl(asset.id)}
-                      title="下载原文件"
-                      className="inline-flex items-center justify-center w-7 h-7 rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-surface-active)] hover:text-[var(--text-primary)]"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                    </a>
+                    <div className="inline-flex items-center justify-end gap-0.5">
+                      <a
+                        href={api.assets.downloadUrl(asset.id)}
+                        title="下载原文件"
+                        className="inline-flex items-center justify-center w-7 h-7 rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-surface-active)] hover:text-[var(--text-primary)]"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </a>
+                      {asset.deletable && (
+                        <IconButton
+                          title="删除上传文件"
+                          aria-label={`删除 ${asset.filename}`}
+                          onClick={() => setPendingDeleteIds([asset.id])}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" style={{ color: 'var(--danger)' }} />
+                        </IconButton>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -363,6 +407,30 @@ export function AssetsPage() {
         </div>
       )}
       <UploadDialog open={uploadOpen} onClose={() => setUploadOpen(false)} />
+      <Dialog
+        open={Boolean(pendingDeleteIds && pendingDeleteIds.length > 0)}
+        title="确认删除上传文件"
+        onClose={() => setPendingDeleteIds(null)}
+      >
+        <div className="space-y-4">
+          <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
+            即将永久删除 <strong className="text-[var(--text-primary)]">{pendingDeleteIds?.length ?? 0}</strong> 个上传收件箱文件，并同步清除数据库记录、全文索引与缩略图缓存。只读源老文件不受影响，此操作不可撤销。
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setPendingDeleteIds(null)} disabled={deleteMutation.isPending}>
+              取消
+            </Button>
+            <Button
+              variant="danger"
+              disabled={deleteMutation.isPending}
+              onClick={() => pendingDeleteIds && deleteMutation.mutate(pendingDeleteIds)}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {deleteMutation.isPending ? '正在删除…' : '确认删除'}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
     </div>
   )
 }

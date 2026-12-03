@@ -79,6 +79,7 @@ class AssetSummary(BaseModel):
     extraction_status: ExtractionStatus | Literal["unsupported"]
     has_thumbnail: bool
     tags: list[TagSummary]
+    deletable: bool = False
 
 
 class UploadedFile(BaseModel):
@@ -112,6 +113,10 @@ class AssetContent(BaseModel):
 
 class BatchUpdate(BaseModel):
     updated: int
+
+
+class BatchDeleteResult(BaseModel):
+    deleted: int
 
 
 class PageResponse[T](BaseModel):

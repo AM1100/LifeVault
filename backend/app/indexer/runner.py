@@ -25,20 +25,7 @@ class JobRunner:
 
     def start(self):
         with self.db.write() as conn:
-            conn.execute(
-                update(index_jobs)
-                .where(index_jobs.c.status.in_(jobs.RUNNING))
-                .values(
-                    status="pending",
-                    started_at=None,
-                    finished_at=None,
-                    error_message=None,
-                    total_files=0,
-                    processed_files=0,
-                    succeeded_files=0,
-                    failed_files=0,
-                )
-            )
+            jobs.requeue_running(conn)
         self.scanner.prune_thumbnails()
         self.thread.start()
 
