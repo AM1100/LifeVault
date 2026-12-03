@@ -6,7 +6,7 @@ from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 
 SQLITE_SIDECAR_SUFFIXES = ("", "-wal", "-shm", "-journal")
-VERSION = "0.4.0"
+VERSION = "0.4.1-rc.1"
 
 DEFAULT_AGY_L2_MODEL = "gemini-4-hydrogen-low"
 DEFAULT_AGY_L3_MODEL = "gemini-4-hydrogen-medium"
@@ -84,11 +84,12 @@ class Config:
     development: bool = True
     bind_host: str = "127.0.0.1"
     upload_dir: Path | None = None
+    local_inbox_dir: Path | None = None
     backup_dir: Path | None = None
     models_dir: Path | None = None
     agy_bridge_url: str = ""
     agy_bridge_token: str = ""
-    agy_timeout_seconds: int = 75
+    agy_timeout_seconds: int = 120
     agy_l2_model: str = DEFAULT_AGY_L2_MODEL
     agy_l3_model: str = DEFAULT_AGY_L3_MODEL
     agy_allowed_models: frozenset[str] = DEFAULT_AGY_ALLOWED_MODELS
@@ -115,6 +116,16 @@ class Config:
         object.__setattr__(self, "backup_dir", backups)
         object.__setattr__(self, "models_dir", models)
 
+        if self.local_inbox_dir is not None:
+            local = self.local_inbox_dir.resolve()
+            excluded = [*private_storage, *self.allowed_roots]
+            if self.upload_dir is not None:
+                excluded.append(self.upload_dir)
+            if self.upload_dir is None or any(overlap(local, path.resolve()) for path in excluded):
+                raise ValueError(
+                    "LIFEVAULT_LOCAL_INBOX_DIR requires separate managed upload storage."
+                )
+            object.__setattr__(self, "local_inbox_dir", local)
         if self.upload_dir is None:
             return
         root = self.upload_dir.resolve()
@@ -131,6 +142,7 @@ class Config:
         data_dir = Path(os.getenv("LIFEVAULT_DATA_DIR", "./data"))
         environment = os.getenv("LIFEVAULT_ENV", "development")
         upload_dir = os.getenv("LIFEVAULT_UPLOAD_DIR")
+        local_inbox_dir = os.getenv("LIFEVAULT_LOCAL_INBOX_DIR")
         backup_dir = os.getenv("LIFEVAULT_BACKUP_DIR")
         models_dir = os.getenv("LIFEVAULT_MODELS_DIR")
         return cls(
@@ -156,11 +168,12 @@ class Config:
             development=environment == "development",
             bind_host=bind_host_from_env(),
             upload_dir=Path(upload_dir) if upload_dir else None,
+            local_inbox_dir=Path(local_inbox_dir) if local_inbox_dir else None,
             backup_dir=Path(backup_dir) if backup_dir else None,
             models_dir=Path(models_dir) if models_dir else None,
             agy_bridge_url=os.getenv("LIFEVAULT_AGY_BRIDGE_URL", "").strip(),
             agy_bridge_token=os.getenv("LIFEVAULT_AGY_BRIDGE_TOKEN", ""),
-            agy_timeout_seconds=positive_int("LIFEVAULT_AGY_TIMEOUT_SECONDS", 75),
+            agy_timeout_seconds=positive_int("LIFEVAULT_AGY_TIMEOUT_SECONDS", 120),
             agy_l2_model=os.getenv("LIFEVAULT_AGY_L2_MODEL", DEFAULT_AGY_L2_MODEL).strip(),
             agy_l3_model=os.getenv("LIFEVAULT_AGY_L3_MODEL", DEFAULT_AGY_L3_MODEL).strip(),
             agy_allowed_models=(

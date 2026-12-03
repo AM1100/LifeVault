@@ -96,7 +96,7 @@ def test_0004_upgrade_keeps_existing_sqlite_content(tmp_path):
     with db.read() as conn:
         cfg.attributes["connection"] = conn
         command.check(cfg)
-        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0006"
+        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0007"
         assert conn.exec_driver_sql(
             "SELECT relative_path,summary_source,organize_status FROM assets"
         ).one() == ("old.txt", "none", "unorganized")

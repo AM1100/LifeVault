@@ -19,6 +19,15 @@ import { DuplicatesPage } from '@/pages/DuplicatesPage'
 import { OcrPage } from '@/pages/OcrPage'
 
 const InboxPage = lazy(() => import('@/pages/InboxPage').then(({ InboxPage }) => ({ default: InboxPage })))
+const AutomationsPage = lazy(() =>
+  import('@/pages/AutomationsPage').then(({ AutomationsPage }) => ({ default: AutomationsPage })),
+)
+const ActivityPage = lazy(() =>
+  import('@/pages/ActivityPage').then(({ ActivityPage }) => ({ default: ActivityPage })),
+)
+const HealthPage = lazy(() =>
+  import('@/pages/HealthPage').then(({ HealthPage }) => ({ default: HealthPage })),
+)
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -53,6 +62,21 @@ function ProtectedRoutes() {
         <Route path="/inbox" element={
           <Suspense fallback={<LoadingState label="正在打开智能收件箱…" />}>
             <InboxPage />
+          </Suspense>
+        } />
+        <Route path="/automations" element={
+          <Suspense fallback={<LoadingState label="正在打开自动化规则…" />}>
+            <AutomationsPage />
+          </Suspense>
+        } />
+        <Route path="/activity" element={
+          <Suspense fallback={<LoadingState label="正在打开动态与审计…" />}>
+            <ActivityPage />
+          </Suspense>
+        } />
+        <Route path="/health" element={
+          <Suspense fallback={<LoadingState label="正在打开系统健康…" />}>
+            <HealthPage />
           </Suspense>
         } />
         <Route path="/assets" element={<AssetsPage />} />

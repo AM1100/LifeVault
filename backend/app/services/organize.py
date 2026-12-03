@@ -2,8 +2,6 @@ import json
 import logging
 import os
 import stat
-from contextlib import ExitStack
-from itertools import count
 from pathlib import Path
 
 from sqlalchemy import delete, insert, select, update
@@ -12,12 +10,11 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from app.ai.embedding_jobs import photo_description, refresh_photo_embeddings
 from app.core.errors import ApiError, missing
 from app.core.organize_paths import path_parts
-from app.core.path_guard import excluded, parent_fd
 from app.database.engine import new_id, timestamp, utcnow
+from app.inbox.state import transition
 from app.models.tables import asset_contents, asset_tags, assets, organize_logs, tags
-from app.repositories import jobs, sources
+from app.repositories import jobs
 from app.repositories.assets import summaries, sync_fts, upload_source_id
-from app.repositories.settings import preferences
 from app.search.tokenizer import segment
 
 logger = logging.getLogger(__name__)
@@ -61,76 +58,6 @@ def ensure_directory(path, fd):
         or (Path(os.path.realpath(path, strict=True)) != path)
     ):
         raise ApiError(403, "UNSAFE_ORGANIZE_PATH", "The destination directory is unsafe.")
-
-
-def restore_move(src, source_fd, dest, dest_fd, expected):
-    try:
-        if not os.path.samestat(expected, os.stat(dest, dir_fd=dest_fd, follow_symlinks=False)):
-            return
-        try:
-            os.link(dest, src, src_dir_fd=dest_fd, dst_dir_fd=source_fd, follow_symlinks=False)
-        except FileExistsError:
-            if not os.path.samestat(
-                expected, os.stat(src, dir_fd=source_fd, follow_symlinks=False)
-            ):
-                raise
-        os.unlink(dest, dir_fd=dest_fd)
-    except OSError:
-        logger.error("A managed file move could not be rolled back; the moved file was retained.")
-
-
-def physical_move(conn, guard, row, directory, filename, patterns, handles, rollback):
-    root = guard.upload_root
-    old = root.joinpath(*safe_parts(row["relative_path"]))
-    target_dir = root.joinpath(*directory)
-    guard.check(old)
-    guard.check(target_dir)
-    if excluded(Path(*directory), patterns) or excluded(Path(row["relative_path"]), patterns):
-        raise ApiError(403, "PATH_EXCLUDED", "The path is excluded from managed storage.")
-    source_fd, old_name = handles.enter_context(parent_fd(old))
-    before = stat_regular(old, source_fd)
-    dest_fd, _ = handles.enter_context(parent_fd(target_dir / "_file", create_missing=True))
-    ensure_directory(target_dir, dest_fd)
-    if old == target_dir / filename:
-        return old.relative_to(root).as_posix(), before
-
-    stem, extension = os.path.splitext(filename)
-    for index in count(1):
-        if index == 1:
-            name = filename
-        else:
-            suffix = f" ({index}){extension}"
-            room = 255 - len(suffix.encode())
-            if room < 1:
-                raise ApiError(400, "INVALID_ORGANIZE_PATH", "The filename is too long to rename.")
-            name = (stem.encode()[:room].decode(errors="ignore") or "_") + suffix
-        new = target_dir / name
-        relative = new.relative_to(root).as_posix()
-        guard.check(new)
-        if excluded(Path(relative), patterns):
-            raise ApiError(403, "PATH_EXCLUDED", "The destination is excluded.")
-        if conn.scalar(
-            select(assets.c.id).where(
-                assets.c.source_id == row["source_id"],
-                assets.c.relative_path == relative,
-            )
-        ):
-            continue
-        try:
-            os.link(old_name, name, src_dir_fd=source_fd, dst_dir_fd=dest_fd, follow_symlinks=False)
-        except FileExistsError:
-            continue
-        rollback.callback(restore_move, old_name, source_fd, name, dest_fd, before)
-        if not os.path.samestat(before, stat_regular(old, source_fd)) or not os.path.samestat(
-            before,
-            stat_regular(new, dest_fd),
-        ):
-            raise ApiError(409, "ORGANIZE_FILE_CHANGED", "The file changed during the move.")
-        ensure_directory(old.parent, source_fd)
-        ensure_directory(target_dir, dest_fd)
-        os.unlink(old_name, dir_fd=source_fd)
-        return relative, stat_regular(new, dest_fd)
-    raise AssertionError("The filename candidate sequence cannot end.")
 
 
 def write_log(conn, row, action, to_path, operator, reason, confidence=None):
@@ -197,135 +124,83 @@ def choose_undo(conn, row, depth, expected_move_id=None):
     return parts[:-1], parts[-1]
 
 
-def move_asset(
-    db,
-    guard,
-    asset_id,
-    *,
-    action,
-    options=None,
-    expected=None,
-    job_id=None,
-    expected_move_id=None,
-):
-    options = options or {}
-    try:
-        with ExitStack() as handles, ExitStack() as rollback:
-            with db.write() as conn:
-                row = managed_asset(conn, guard, asset_id)
-                if (
-                    job_id is not None and jobs.row(conn, job_id)["status"] not in jobs.RUNNING
-                ) or (
-                    expected is not None and (row["updated_at"], row["relative_path"]) != expected
-                ):
-                    raise ApiError(
-                        409, "ORGANIZE_ASSET_CHANGED", "The asset changed during analysis."
-                    )
-                settings = preferences(conn)
-                depth = settings["ai_max_folder_depth"]
-                if action == "undo":
-                    directories, filename = choose_undo(conn, row, depth, expected_move_id)
-                else:
-                    folder = options.get("target_folder", row["suggested_folder"])
-                    if not folder:
-                        raise ApiError(
-                            400, "ORGANIZE_FOLDER_REQUIRED", "Choose a destination folder."
-                        )
-                    directories = safe_parts(folder, depth)
-                    filename = safe_parts(row["filename"], 1)[0]
-                if action == "auto_move":
-                    verify_auto_destination(guard, directories, options, settings)
-                _, patterns = sources.policy(conn, guard, sources.row(conn, row["source_id"]))
-                relative, info = physical_move(
-                    conn,
-                    guard,
-                    row,
-                    directories,
-                    filename,
-                    patterns,
-                    handles,
-                    rollback,
-                )
-                now = utcnow()
-                path = Path(relative)
-                metadata = json.loads(row["metadata_json"])
-                metadata["_ctime_ns"] = info.st_ctime_ns
-                status = {
-                    "auto_move": "auto_organized",
-                    "accept_review": "manual_organized",
-                    "undo": "pending_review",
-                }[action]
-                values = {
-                    "relative_path": relative,
-                    "directory": "" if path.parent == Path(".") else path.parent.as_posix(),
-                    "filename": path.name,
-                    "mtime_ns": info.st_mtime_ns,
-                    "metadata_json": json.dumps(metadata),
-                    "organize_status": status,
-                    "organized_at": now if action != "undo" else None,
-                    "organize_error": None,
-                    "updated_at": now,
-                }
-                previous_description = photo_description(conn, row)
-                if action != "undo":
-                    summary = options.get("summary", row["suggested_summary"])
-                    values.update(
-                        summary=summary,
-                        summary_source=(
-                            "ai" if action == "auto_move" or "summary" not in options else "manual"
-                        )
-                        if summary
-                        else "none",
-                    )
-                    apply_tags(
-                        conn, asset_id, options.get("tags", json.loads(row["suggested_tags_json"]))
-                    )
-                if action == "auto_move":
-                    values.update(suggestion_values(options))
-                conn.execute(update(assets).where(assets.c.id == asset_id).values(**values))
-                stored_text = conn.scalar(
-                    select(asset_contents.c.segmented_text).where(
-                        asset_contents.c.asset_id == asset_id
-                    )
-                )
-                sync_fts(
-                    conn,
-                    asset_id,
-                    {
-                        "filename_seg": segment(path.name),
-                        "path_seg": segment(relative),
-                        "content_seg": stored_text or "",
-                    },
-                )
-                write_log(
-                    conn,
-                    row,
-                    action,
-                    relative,
-                    "agy" if action == "auto_move" else "user",
-                    "Undo the latest move."
-                    if action == "undo"
-                    else options.get("reason", row["organize_reason"]),
-                    options.get("confidence", row["organize_confidence"])
-                    if action != "undo"
-                    else None,
-                )
-                if job_id is None:
-                    jobs.requeue_running(conn, row["source_id"])
-                updated = managed_asset(conn, guard, asset_id)
-                if photo_description(conn, updated) != previous_description:
-                    refresh_photo_embeddings(conn, [asset_id])
-                response = summaries(conn, [updated], guard.upload_root)[0]
-            rollback.pop_all()
-    except FileNotFoundError as exc:
-        raise ApiError(
-            404, "ORGANIZE_FILE_MISSING", "The original managed file is unavailable."
-        ) from exc
-    except (NotADirectoryError, IsADirectoryError) as exc:
-        raise ApiError(403, "UNSAFE_ORGANIZE_PATH", "A managed path is unsafe.") from exc
-    except OSError as exc:
-        raise ApiError(409, "ORGANIZE_MOVE_FAILED", "The file could not be moved safely.") from exc
-    return response
+def update_catalogue(conn, guard, row, relative, info, action, options, job_id=None):
+    asset_id = row["id"]
+    now = utcnow()
+    path = Path(relative)
+    metadata = json.loads(row["metadata_json"])
+    metadata["_ctime_ns"] = info.st_ctime_ns
+    status = {
+        "auto_move": "auto_organized",
+        "accept_review": "manual_organized",
+        "undo": "pending_review",
+    }[action]
+    values = {
+        "relative_path": relative,
+        "directory": "" if path.parent == Path(".") else path.parent.as_posix(),
+        "filename": path.name,
+        "mtime_ns": info.st_mtime_ns,
+        "metadata_json": json.dumps(metadata),
+        "organize_status": status,
+        "organized_at": now if action != "undo" else None,
+        "organize_error": None,
+        "updated_at": now,
+    }
+    previous_description = photo_description(conn, row)
+    if action != "undo":
+        summary = options.get("summary", row["suggested_summary"])
+        values.update(
+            summary=summary,
+            summary_source=("ai" if action == "auto_move" or "summary" not in options else "manual")
+            if summary
+            else "none",
+        )
+        apply_tags(conn, asset_id, options.get("tags", json.loads(row["suggested_tags_json"])))
+    if action == "auto_move":
+        values.update(suggestion_values(options))
+    conn.execute(update(assets).where(assets.c.id == asset_id).values(**values))
+    transition(
+        conn,
+        asset_id,
+        "UNDONE" if action == "undo" else "ARCHIVED",
+        relative=relative,
+        filename=path.name,
+    )
+    stored_text = conn.scalar(
+        select(asset_contents.c.segmented_text).where(asset_contents.c.asset_id == asset_id)
+    )
+    sync_fts(
+        conn,
+        asset_id,
+        {
+            "filename_seg": segment(path.name),
+            "path_seg": segment(relative),
+            "content_seg": stored_text or "",
+        },
+    )
+    write_log(
+        conn,
+        row,
+        action,
+        relative,
+        "agy" if action == "auto_move" else "user",
+        "Undo the latest move."
+        if action == "undo"
+        else options.get("reason", row["organize_reason"]),
+        options.get("confidence", row["organize_confidence"]) if action != "undo" else None,
+    )
+    if job_id is None:
+        jobs.requeue_running(conn, row["source_id"])
+    updated = managed_asset(conn, guard, asset_id)
+    if photo_description(conn, updated) != previous_description:
+        refresh_photo_embeddings(conn, [asset_id])
+    return summaries(conn, [updated], guard.upload_root)[0]
+
+
+def move_asset(db, guard, asset_id, **options):
+    from app.services.asset_operations import AssetOperations
+
+    return AssetOperations(db, guard).move(asset_id, **options)
 
 
 def verify_auto_destination(guard, directories, options, settings):

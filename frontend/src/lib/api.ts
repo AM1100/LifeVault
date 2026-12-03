@@ -3,9 +3,17 @@ import type {
   AssetCategory,
   AssetContentResponse,
   AssetDetail,
+  AssetOperationItem,
   AssetSummary,
+  AuditEventItem,
   AuthResponse,
+  AutomationDryRunResult,
+  AutomationRule,
+  AutomationRulePatch,
+  AutomationRun,
+  AutomationSettingsExtension,
   BackupRecord,
+  DailyBriefPreview,
   DataSource,
   DataSourceListResponse,
   DuplicatesResponse,
@@ -14,8 +22,12 @@ import type {
   FeishuSettingsPatch,
   FeishuStatus,
   FolderTreeResponse,
+  HealthIncidentItem,
+  HealthOverviewResponse,
   HealthResponse,
+  InboxBatchPreviewItem,
   IndexJob,
+  NotificationOutboxItem,
   OcrOverviewResponse,
   OrganizeAccept,
   OrganizeHealth,
@@ -31,6 +43,8 @@ import type {
   StatsResponse,
   StorageSourceStatus,
   Tag,
+  UnifiedInboxItem,
+  UnifiedInboxResponse,
   UploadResponse,
 } from '@/types/api'
 
@@ -343,7 +357,13 @@ export const api = {
 
   settings: {
     get: () => request<SettingsResponse>('/settings'),
-    update: (payload: Partial<OrganizeSettings & Pick<SettingsResponse, 'theme' | 'default_view_mode' | 'exclude_patterns_global'>>) =>
+    update: (
+      payload: Partial<
+        OrganizeSettings &
+          AutomationSettingsExtension &
+          Pick<SettingsResponse, 'theme' | 'default_view_mode' | 'exclude_patterns_global'>
+      >,
+    ) =>
       request<SettingsResponse>('/settings', {
         method: 'PATCH',
         body: JSON.stringify(payload),
@@ -360,5 +380,88 @@ export const api = {
       }),
     logs: (params: { page?: number; page_size?: number; direction?: string; status?: string; intent?: string } = {}) =>
       request<PaginatedResponse<FeishuAuditLog>>(`/feishu/logs${toQuery(params)}`),
+  },
+
+  automations: {
+    rules: () =>
+      request<{ items: AutomationRule[] } | AutomationRule[]>('/automations/rules').then((r) =>
+        Array.isArray(r) ? r : r.items,
+      ),
+    rule: (ruleId: string) => request<AutomationRule>(`/automations/rules/${ruleId}`),
+    updateRule: (ruleId: string, payload: AutomationRulePatch) =>
+      request<AutomationRule>(`/automations/rules/${ruleId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }),
+    dryRun: (ruleId: string, payload: { asset_id?: string } = {}) =>
+      request<AutomationDryRunResult>(`/automations/rules/${ruleId}/dry-run`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    trigger: (ruleId: string, payload: { asset_id?: string } = {}) =>
+      request<AutomationRun>(`/automations/rules/${ruleId}/trigger`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    runs: (params: { rule_id?: string; status?: string; dry_run?: boolean; limit?: number; offset?: number } = {}) =>
+      request<{ items: AutomationRun[]; total: number }>(`/automations/runs${toQuery(params)}`),
+  },
+
+  unifiedInbox: {
+    list: (params: { status?: string; channel?: string; since?: string; limit?: number; offset?: number } = {}) =>
+      request<UnifiedInboxResponse>(`/inbox/items${toQuery(params)}`),
+    get: (itemId: string) => request<UnifiedInboxItem>(`/inbox/items/${itemId}`),
+    confirm: (itemId: string, target_folder?: string) =>
+      request<UnifiedInboxItem>(`/inbox/items/${itemId}/confirm`, {
+        method: 'POST',
+        body: JSON.stringify(target_folder ? { target_folder } : {}),
+      }),
+    reject: (itemId: string) =>
+      request<UnifiedInboxItem>(`/inbox/items/${itemId}/reject`, { method: 'POST' }),
+    retry: (itemId: string) =>
+      request<UnifiedInboxItem>(`/inbox/items/${itemId}/retry`, { method: 'POST' }),
+    batchPreview: (item_ids: string[], action: 'confirm' | 'reject') =>
+      request<{ items: InboxBatchPreviewItem[] }>('/inbox/batch/preview', {
+        method: 'POST',
+        body: JSON.stringify({ item_ids, action }),
+      }),
+    batchApply: (item_ids: string[], action: 'confirm' | 'reject') =>
+      request<{ applied: number; failed: number }>('/inbox/batch/apply', {
+        method: 'POST',
+        body: JSON.stringify({ item_ids, action }),
+      }),
+  },
+
+  activity: {
+    list: (params: {
+      asset_id?: string
+      event_type?: string
+      actor_type?: string
+      rule_id?: string
+      limit?: number
+      offset?: number
+    } = {}) => request<{ items: AuditEventItem[]; total: number }>(`/activity${toQuery(params)}`),
+    exportUrl: (format: 'json' | 'csv' = 'json') => `${API_BASE}/activity/export?format=${format}`,
+  },
+
+  operations: {
+    list: (params: { status?: string; asset_id?: string; limit?: number; offset?: number } = {}) =>
+      request<{ items: AssetOperationItem[]; total: number }>(`/operations${toQuery(params)}`),
+    undo: (operationId: string) =>
+      request<AssetOperationItem>(`/operations/${operationId}/undo`, { method: 'POST' }),
+  },
+
+  healthOverview: {
+    get: () => request<HealthOverviewResponse>('/health/overview'),
+    check: () => request<HealthOverviewResponse>('/health/check', { method: 'POST' }),
+    incidents: (params: { status?: string; limit?: number; offset?: number } = {}) =>
+      request<{ items: HealthIncidentItem[]; total: number }>(`/health/incidents${toQuery(params)}`),
+  },
+
+  notifications: {
+    outbox: (params: { status?: string; limit?: number; offset?: number } = {}) =>
+      request<{ items: NotificationOutboxItem[]; total: number }>(`/notifications/outbox${toQuery(params)}`),
+    briefPreview: () => request<DailyBriefPreview>('/notifications/brief/preview', { method: 'POST' }),
+    briefSend: () => request<{ queued: boolean; outbox_id?: string }>('/notifications/brief/send', { method: 'POST' }),
   },
 }

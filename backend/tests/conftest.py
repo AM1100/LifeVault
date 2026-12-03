@@ -1,15 +1,110 @@
+from __future__ import annotations
+
+import os
+from collections.abc import MutableMapping
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic, sleep
+from typing import TYPE_CHECKING
 
 import pytest
-from fastapi.testclient import TestClient
 
-from app.core.config import Config
-from app.main import create_app
+if TYPE_CHECKING:
+    from fastapi.testclient import TestClient
+
+    from app.core.config import Config
 
 API = "/api/v1"
 PASSWORD = "local-test-password"
+PRODUCTION_ROOTS = (
+    Path("/vault"),
+    Path("/vault-uploads"),
+    Path("/srv/lifevault"),
+    Path("/app/data"),
+)
+STORAGE_VARIABLES = (
+    "LIFEVAULT_DATA_DIR",
+    "LIFEVAULT_DB_PATH",
+    "LIFEVAULT_THUMBNAIL_DIR",
+    "LIFEVAULT_ALLOWED_ROOTS",
+    "LIFEVAULT_UPLOAD_DIR",
+    "LIFEVAULT_LOCAL_INBOX_DIR",
+    "LIFEVAULT_BACKUP_DIR",
+    "LIFEVAULT_MODELS_DIR",
+)
+TEMP_VARIABLES = ("TMPDIR", "TEMP", "TMP", "PYTEST_DEBUG_TEMPROOT")
+CREDENTIAL_VARIABLES = (
+    "FEISHU_APP_SECRET",
+    "LIFEVAULT_AGY_BRIDGE_TOKEN",
+    "LIFEVAULT_ADMIN_PASSWORD",
+    "LIFEVAULT_SECRET_KEY",
+)
+
+
+def strip_external_environment(environ: MutableMapping[str, str]) -> list[str]:
+    credentials = [name for name in CREDENTIAL_VARIABLES if environ.get(name)]
+    for name in tuple(environ):
+        if (
+            name.startswith("FEISHU_")
+            or name in CREDENTIAL_VARIABLES
+            or name == "LIFEVAULT_AGY_BRIDGE_URL"
+        ):
+            del environ[name]
+    return credentials
+
+
+def guard_test_environment(
+    environ: MutableMapping[str, str], *, basetemp: str | Path | None = None
+) -> None:
+    credentials = strip_external_environment(environ)
+
+    paths: dict[str, list[str | Path]] = {
+        name: [environ[name]] for name in (*STORAGE_VARIABLES, *TEMP_VARIABLES) if environ.get(name)
+    }
+    paths["LIFEVAULT_ALLOWED_ROOTS"] = environ.get("LIFEVAULT_ALLOWED_ROOTS", "").split(os.pathsep)
+    if basetemp is not None:
+        paths["--basetemp"] = [basetemp]
+
+    protected = {*PRODUCTION_ROOTS, *(root.resolve() for root in PRODUCTION_ROOTS)}
+    for name, values in paths.items():
+        for value in filter(None, values):
+            try:
+                candidates = (Path(os.path.abspath(value)), Path(value).resolve())
+            except (OSError, RuntimeError, ValueError):
+                raise pytest.UsageError(f"Test isolation: cannot resolve {name}.") from None
+            if any(
+                candidate.is_relative_to(root) or root.is_relative_to(candidate)
+                for candidate in candidates
+                for root in protected
+            ):
+                raise pytest.UsageError(f"Test isolation: {name} overlaps a production root.")
+
+    if credentials:
+        raise pytest.UsageError(
+            "Test isolation: remove credential variables before running tests: "
+            + ", ".join(credentials)
+            + "."
+        )
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config: pytest.Config) -> None:
+    guard_test_environment(os.environ, basetemp=config.getoption("basetemp"))
+
+    # app.main builds its default app on import, so isolate those defaults before collection.
+    scratch = TemporaryDirectory(prefix="lifevault-pytest-")
+    config.add_cleanup(scratch.cleanup)
+    patch = pytest.MonkeyPatch()
+    config.add_cleanup(patch.undo)
+    for name in STORAGE_VARIABLES:
+        patch.delenv(name, raising=False)
+    patch.setenv("LIFEVAULT_DATA_DIR", scratch.name)
+
+
+@pytest.fixture(autouse=True)
+def _strip_external_environment_before_test():
+    strip_external_environment(os.environ)
 
 
 @dataclass
@@ -66,6 +161,8 @@ class Vault:
 
 @pytest.fixture
 def config(tmp_path):
+    from app.core.config import Config
+
     root = tmp_path / "vault"
     root.mkdir()
     return Config(
@@ -79,6 +176,10 @@ def config(tmp_path):
 
 @pytest.fixture
 def vault(config):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
     with TestClient(create_app(config)) as client:
         response = client.post(
             f"{API}/auth/login", json={"username": "admin", "password": PASSWORD}

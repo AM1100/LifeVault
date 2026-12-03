@@ -5,6 +5,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     LargeBinary,
@@ -12,6 +13,7 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    text,
 )
 
 metadata = MetaData()
@@ -47,6 +49,10 @@ data_sources = Table(
     Column("status", Text, nullable=False, server_default="healthy"),
     Column("require_sentinel", Boolean, nullable=False, server_default="0"),
     Column("last_error", Text),
+    Column("expected_device_id", Text),
+    Column("warn_free_pct", Integer),
+    Column("crit_free_pct", Integer),
+    Column("last_health_state", Text),
     Column("created_at", DateTime, nullable=False),
     Column("updated_at", DateTime, nullable=False),
 )
@@ -127,6 +133,12 @@ index_jobs = Table(
     Column("job_type", Text, nullable=False, server_default="scan"),
     Column("priority", Integer, nullable=False, server_default="0"),
     Column("paused_at", DateTime),
+    Column("worker_id", Text),
+    Column("lease_until", DateTime),
+    Column("heartbeat_at", DateTime),
+    Column("retry_count", Integer, nullable=False, server_default="0"),
+    Column("max_retries", Integer, nullable=False, server_default="3"),
+    Column("fence", Integer, nullable=False, server_default="0"),
     Column("status", Text, nullable=False),
     Column("total_files", Integer, nullable=False, server_default="0"),
     Column("processed_files", Integer, nullable=False, server_default="0"),
@@ -356,7 +368,263 @@ agy_call_logs = Table(
     Column("total_tokens", Integer),
     Column("error_message", Text),
     Column("created_at", DateTime, nullable=False),
+    Column("request_id", Text),
+    Column("trigger_source", Text),
+    Column("retry_count", Integer, nullable=False, server_default="0"),
+    Column("fallback_reason", Text),
+    Column("tokens_estimated", Boolean, nullable=False, server_default="0"),
     CheckConstraint("tier IN ('L2', 'L3')", name="ck_agy_tier"),
     CheckConstraint("status IN ('success', 'failed')", name="ck_agy_status"),
 )
 Index("idx_agy_call_logs_created_at", agy_call_logs.c.created_at)
+
+
+automation_rules = Table(
+    "automation_rules",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("version", Integer, primary_key=True),
+    Column("current", Boolean, nullable=False, server_default="1"),
+    Column("name", Text, nullable=False),
+    Column("description", Text, nullable=False),
+    Column("enabled", Boolean, nullable=False, server_default="0"),
+    Column("priority", Integer, nullable=False, server_default="100"),
+    Column("trigger", Text, nullable=False),
+    Column("conditions_json", Text),
+    Column("actions_json", Text, nullable=False),
+    Column("cooldown_seconds", Integer, nullable=False, server_default="0"),
+    Column("max_executions", Integer),
+    Column("dry_run", Boolean, nullable=False, server_default="1"),
+    Column("execution_count", Integer, nullable=False, server_default="0"),
+    Column("last_executed_at", DateTime),
+    Column("last_failure_reason", Text),
+    Column("created_at", DateTime, nullable=False),
+    Column("updated_at", DateTime, nullable=False),
+)
+Index(
+    "idx_automation_rules_current",
+    automation_rules.c.id,
+    unique=True,
+    sqlite_where=text("current = 1"),
+)
+Index(
+    "idx_automation_rules_trigger",
+    automation_rules.c.trigger,
+    automation_rules.c.current,
+    automation_rules.c.enabled,
+    automation_rules.c.priority,
+)
+
+automation_events = Table(
+    "automation_events",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("event_key", Text, nullable=False, unique=True),
+    Column("event_type", Text, nullable=False),
+    Column("payload_json", Text, nullable=False),
+    Column("parent_id", ForeignKey("automation_events.id", ondelete="SET NULL")),
+    Column("origin_rule_id", Text),
+    Column("target_rule_id", Text),
+    Column("depth", Integer, nullable=False, server_default="0"),
+    Column("status", Text, nullable=False, server_default="pending"),
+    Column("created_at", DateTime, nullable=False),
+    Column("planned_at", DateTime),
+)
+Index("idx_automation_events_ready", automation_events.c.status, automation_events.c.created_at)
+
+automation_runs = Table(
+    "automation_runs",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("event_id", ForeignKey("automation_events.id", ondelete="CASCADE"), nullable=False),
+    Column("rule_id", Text, nullable=False),
+    Column("rule_version", Integer, nullable=False),
+    Column("rule_snapshot_json", Text, nullable=False),
+    Column("dry_run", Boolean, nullable=False),
+    Column("matched", Boolean, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("error_message", Text),
+    Column("created_at", DateTime, nullable=False),
+    Column("started_at", DateTime),
+    Column("finished_at", DateTime),
+    ForeignKeyConstraint(
+        ("rule_id", "rule_version"), ("automation_rules.id", "automation_rules.version")
+    ),
+    UniqueConstraint("event_id", "rule_id", "rule_version"),
+)
+Index("idx_automation_runs_created", automation_runs.c.created_at, automation_runs.c.id)
+Index("idx_automation_runs_rule", automation_runs.c.rule_id, automation_runs.c.created_at)
+
+automation_action_runs = Table(
+    "automation_action_runs",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("run_id", ForeignKey("automation_runs.id", ondelete="CASCADE"), nullable=False),
+    Column("ordinal", Integer, nullable=False),
+    Column("idempotency_key", Text, nullable=False, unique=True),
+    Column("action_type", Text, nullable=False),
+    Column("params_json", Text, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("attempt_count", Integer, nullable=False, server_default="0"),
+    Column("available_at", DateTime, nullable=False),
+    Column("job_id", ForeignKey("index_jobs.id", ondelete="SET NULL")),
+    Column("result_json", Text),
+    Column("error_message", Text),
+    Column("created_at", DateTime, nullable=False),
+    Column("finished_at", DateTime),
+    UniqueConstraint("run_id", "ordinal"),
+)
+Index(
+    "idx_automation_actions_ready",
+    automation_action_runs.c.status,
+    automation_action_runs.c.available_at,
+)
+
+Index("idx_automation_actions_job", automation_action_runs.c.job_id)
+
+inbox_items = Table(
+    "inbox_items",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("channel", Text, nullable=False),
+    Column("origin_key", Text, nullable=False),
+    Column("asset_id", ForeignKey("assets.id", ondelete="SET NULL")),
+    Column("source_id", ForeignKey("data_sources.id", ondelete="SET NULL")),
+    Column("duplicate_of_asset_id", ForeignKey("assets.id", ondelete="SET NULL")),
+    Column("status", Text, nullable=False),
+    Column("filename", Text),
+    Column("relative_path", Text),
+    Column("staged_relative_path", Text),
+    Column("sha256", Text),
+    Column("size_bytes", Integer),
+    Column("mime_type", Text),
+    Column("error_message", Text),
+    Column("created_at", DateTime, nullable=False),
+    Column("updated_at", DateTime, nullable=False),
+    UniqueConstraint("channel", "origin_key"),
+)
+Index("idx_inbox_items_sha256", inbox_items.c.sha256)
+Index("idx_inbox_items_status", inbox_items.c.status, inbox_items.c.created_at)
+
+Index("idx_inbox_items_source_path", inbox_items.c.source_id, inbox_items.c.relative_path)
+
+ai_admissions = Table(
+    "ai_admissions",
+    metadata,
+    Column("request_id", Text, primary_key=True),
+    Column("budget_day", Text, nullable=False),
+    Column("tier", Text, nullable=False),
+    Column("trigger_source", Text, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("reserved_tokens", Integer),
+    Column("created_at", DateTime, nullable=False),
+    Column("expires_at", DateTime),
+    CheckConstraint("tier IN ('L2', 'L3')", name="ck_ai_admission_tier"),
+    CheckConstraint("trigger_source IN ('user', 'background')", name="ck_ai_admission_source"),
+)
+Index(
+    "idx_ai_admissions_budget",
+    ai_admissions.c.budget_day,
+    ai_admissions.c.tier,
+    ai_admissions.c.trigger_source,
+    ai_admissions.c.status,
+)
+
+notification_outbox = Table(
+    "notification_outbox",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("dedup_key", Text, nullable=False, unique=True),
+    Column("provider_uuid", Text, nullable=False, unique=True),
+    Column("recipient", Text, nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("payload_json", Text, nullable=False),
+    Column("status", Text, nullable=False, server_default="PENDING"),
+    Column("attempt_count", Integer, nullable=False, server_default="0"),
+    Column("available_at", DateTime, nullable=False),
+    Column("lease_until", DateTime),
+    Column("last_error", Text),
+    Column("created_at", DateTime, nullable=False),
+    Column("updated_at", DateTime, nullable=False),
+    Column("sent_at", DateTime),
+)
+Index(
+    "idx_notification_outbox_ready",
+    notification_outbox.c.status,
+    notification_outbox.c.available_at,
+)
+
+asset_operations = Table(
+    "asset_operations",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("idempotency_key", Text, nullable=False, unique=True),
+    Column("asset_id", Text, nullable=False),
+    Column("source_id", Text, nullable=False),
+    Column("operation_type", Text, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("from_path", Text, nullable=False),
+    Column("to_path", Text, nullable=False),
+    Column("staged_path", Text),
+    Column("from_device_id", Text),
+    Column("to_device_id", Text),
+    Column("sha256", Text, nullable=False),
+    Column("size_bytes", Integer, nullable=False),
+    Column("undo_of", ForeignKey("asset_operations.id"), unique=True),
+    Column("action_run_id", ForeignKey("automation_action_runs.id", ondelete="SET NULL")),
+    Column("worker_id", Text),
+    Column("lease_until", DateTime),
+    Column("fence", Integer, nullable=False, server_default="0"),
+    Column("error_message", Text),
+    Column("created_at", DateTime, nullable=False),
+    Column("updated_at", DateTime, nullable=False),
+)
+Index("idx_asset_operations_status", asset_operations.c.status, asset_operations.c.updated_at)
+Index("idx_asset_operations_asset", asset_operations.c.asset_id, asset_operations.c.created_at)
+
+audit_events = Table(
+    "audit_events",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("event_type", Text, nullable=False),
+    Column("actor_type", Text, nullable=False),
+    Column("actor_id", Text),
+    Column("asset_id", Text),
+    Column("rule_id", Text),
+    Column("operation_id", Text),
+    Column("detail_json", Text, nullable=False, server_default="{}"),
+    Column("created_at", DateTime, nullable=False),
+)
+Index("idx_audit_events_created", audit_events.c.created_at, audit_events.c.id)
+Index("idx_audit_events_asset", audit_events.c.asset_id, audit_events.c.created_at)
+Index("idx_audit_events_rule", audit_events.c.rule_id, audit_events.c.created_at)
+
+health_incidents = Table(
+    "health_incidents",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("kind", Text, nullable=False),
+    Column("scope_key", Text, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("expected_device_id", Text),
+    Column("details_json", Text, nullable=False, server_default="{}"),
+    Column("opened_at", DateTime, nullable=False),
+    Column("updated_at", DateTime, nullable=False),
+    Column("resolved_at", DateTime),
+)
+Index(
+    "idx_health_incidents_active",
+    health_incidents.c.kind,
+    health_incidents.c.scope_key,
+    unique=True,
+    sqlite_where=text("resolved_at IS NULL"),
+)
+
+scheduler_state = Table(
+    "scheduler_state",
+    metadata,
+    Column("key", Text, primary_key=True),
+    Column("cursor", Text),
+    Column("next_run_at", DateTime),
+    Column("updated_at", DateTime, nullable=False),
+)

@@ -8,6 +8,7 @@ from app.ai.organize_jobs import enqueue, inbox_candidates
 from app.ai.telemetry import metrics as agy_metrics
 from app.api.v1.dependencies import Page, PageSize, runtime
 from app.database.engine import utcnow
+from app.inbox.state import transition
 from app.models.tables import assets, organize_logs
 from app.repositories.assets import page_response, paginate, summaries
 from app.schemas.input import Identifier, Patch
@@ -47,10 +48,12 @@ def inbox(request: Request, page: Page = 1, page_size: PageSize = 25, include_fa
 
 
 @router.post("/assets/{asset_id}/analyze", status_code=202, response_model=IndexJob)
-def analyze(asset_id: str, request: Request):
+def analyze(asset_id: str, request: Request, authorize_once: bool = False):
     state = runtime(request)
     with state.db.write() as conn:
-        job = enqueue(conn, state.guard, [asset_id])
+        job = enqueue(
+            conn, state.guard, [asset_id], requested_by_user=True, authorized_once=authorize_once
+        )
     state.runner.notify()
     return job
 
@@ -70,7 +73,7 @@ def analyze_batch(request: Request, body: BatchAnalyze | None = None):
                 ),
             ).all()
         )
-        job = enqueue(conn, state.guard, ids)
+        job = enqueue(conn, state.guard, ids, requested_by_user=True)
     state.runner.notify()
     return job
 
@@ -103,6 +106,7 @@ def ignore(asset_id: str, request: Request):
                 updated_at=utcnow(),
             )
         )
+        transition(conn, asset_id, "CANCELLED")
         write_log(
             conn,
             row,

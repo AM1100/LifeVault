@@ -28,8 +28,12 @@ from app.main import create_app  # noqa: E402
 
 API = "/api/v1"
 PASSWORD = "qa-acceptance-password"
-FIXTURE = Path("/home/yang/LifeVault-Test")
 KEYWORDS = ["极限", "电机", "Python", "Linux", "DeepSeek", "Python 列表", "电机驱动芯片"]
+
+#: Optional read-only corpus for deeper local runs.  The suite never depends on
+#: it: every assertion is satisfied by the synthetic corpus built in tmp_path
+#: below.  Set ``LIFEVAULT_QA_CORPUS=/some/dir`` to *also* copy in a real tree.
+OPTIONAL_CORPUS_ENV = "LIFEVAULT_QA_CORPUS"
 
 SYNTHETIC = """# 电机驱动芯片调试笔记
 
@@ -40,6 +44,42 @@ SYNTHETIC = """# 电机驱动芯片调试笔记
 
 极限工况下的电流纹波需要重新测量。
 """
+
+#: Hermetic corpus.  Every mandatory keyword is covered exactly here, so the
+#: suite is fully self-contained and reproducible on any machine — including CI
+#: with no ``/home/<user>/LifeVault-Test`` checkout.  Filenames deliberately
+#: avoid ``.env`` / ``id_rsa`` so the sensitive-file test stays independent.
+SYNTHETIC_CORPUS: dict[str, str] = {
+    "Documents/qa-motor-chip-note.md": SYNTHETIC,
+    "Documents/qa-python-notes.md": """# Python 笔记
+
+Python 列表推导式与生成器表达式的取舍。
+
+- Python 列表在 10k 元素以下更快。
+- DeepSeek 推理模型对该问题的解释。
+
+极限场景下优先可读性。
+""",
+    "Code/qa-linux-debug.md": """# Linux 排障记录
+
+- Linux 内核日志定位 Python 进程 OOM。
+- 电机 控制环路抖动排查。
+
+极限 负载下的调度延迟。
+""",
+    "Notes/qa-daily.md": """# 每日记录
+
+今天复核 电机 驱动板，极限 温升 60 摄氏度。
+
+顺手整理了 Python 脚本。
+""",
+    "Documents/qa-filler.md": """# 补充材料
+
+极限 电机 相关的历史工单归档。
+
+DeepSeek 与 电机驱动芯片 采购备注。
+""",
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -108,18 +148,40 @@ def vault(tmp_path):
 
 @pytest.fixture
 def corpus(tmp_path):
-    """Private writable copy of the read-only synthetic corpus + 2 extra docs."""
+    """Hermetic synthetic corpus, optionally augmented by an external tree.
+
+    The previous version copied ``/home/yang/LifeVault-Test`` when it happened
+    to exist and *silently* fell back to almost-empty when it did not.  That
+    made the suite machine-dependent and let corpus assertions pass vacuously
+    on a clean host.  Now the corpus is always written from
+    :data:`SYNTHETIC_CORPUS`, so results are identical everywhere.
+    """
     root = tmp_path / "corpus"
     root.mkdir()
-    if FIXTURE.is_dir():
-        for item in FIXTURE.iterdir():
+
+    for relative, body in SYNTHETIC_CORPUS.items():
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(body, encoding="utf-8")
+
+    # Opt-in, never required: richer local runs can layer a real tree on top.
+    extra = os.getenv(OPTIONAL_CORPUS_ENV, "").strip()
+    if extra:
+        source_dir = Path(extra).expanduser()
+        if not source_dir.is_dir():
+            pytest.fail(
+                f"{OPTIONAL_CORPUS_ENV}={extra} is not a directory; unset it or "
+                "point it at a readable corpus."
+            )
+        for item in sorted(source_dir.iterdir()):
             target = root / item.name
+            if target.exists():
+                continue
             if item.is_dir():
                 shutil.copytree(item, target)
             else:
                 shutil.copy2(item, target)
-    (root / "Documents").mkdir(exist_ok=True)
-    (root / "Documents" / "qa-motor-chip-note.md").write_text(SYNTHETIC, encoding="utf-8")
+
     return root
 
 

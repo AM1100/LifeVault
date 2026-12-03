@@ -22,7 +22,21 @@ def duration_ms(value, fallback):
     return fallback
 
 
-def record_call(db, *, task_type, tier, model, error, elapsed_ms, meta):
+def record_call(
+    db,
+    *,
+    task_type,
+    tier,
+    model,
+    error,
+    elapsed_ms,
+    meta,
+    request_id=None,
+    trigger_source=None,
+    fallback_reason=None,
+    estimate=None,
+    retry_count=0,
+):
     if db is None:
         return
     usage = meta.get("usage")
@@ -32,6 +46,9 @@ def record_call(db, *, task_type, tier, model, error, elapsed_ms, meta):
         tokens[name] is not None for name in ("input_tokens", "output_tokens")
     ):
         tokens["total_tokens"] = sum(tokens[name] or 0 for name in TOKEN_FIELDS[:-1])
+    estimated = error is None and tokens["input_tokens"] is None and estimate is not None
+    if estimated:
+        tokens["input_tokens"] = estimate
     try:
         with db.write() as conn:
             conn.execute(
@@ -43,6 +60,11 @@ def record_call(db, *, task_type, tier, model, error, elapsed_ms, meta):
                     status="failed" if error is not None else "success",
                     duration_ms=duration_ms(meta.get("duration_ms"), elapsed_ms),
                     error_message=error,
+                    request_id=request_id,
+                    trigger_source=trigger_source,
+                    fallback_reason=fallback_reason,
+                    tokens_estimated=estimated,
+                    retry_count=retry_count,
                     created_at=utcnow(),
                     **tokens,
                 )

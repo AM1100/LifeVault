@@ -143,10 +143,12 @@ def interrupt_ocr(conn, job_id: str, status: str, error: str | None = None) -> N
     )
 
 
-def requeue_running(conn, source_id: str | None = None) -> None:
+def requeue_running(conn, source_id: str | None = None, *, unowned_only=False) -> None:
     statement = select(index_jobs).where(index_jobs.c.status.in_(RUNNING))
     if source_id is not None:
         statement = statement.where(index_jobs.c.source_id == source_id)
+    if unowned_only:
+        statement = statement.where(index_jobs.c.worker_id.is_(None))
     for current in conn.execute(statement).mappings().all():
         target = update(index_jobs).where(index_jobs.c.id == current["id"])
         if existing := pending(conn, current["source_id"], current["job_type"]):

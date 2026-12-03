@@ -11,7 +11,9 @@ from tempfile import mkstemp
 from threading import Lock
 
 from sqlalchemy import delete, insert, select, update
+from sqlalchemy.exc import SQLAlchemyError
 
+from app.automation.events import publish
 from app.core.errors import ApiError, missing
 from app.core.path_guard import FILE_FLAGS, PathGuard, open_directory_at, parent_fd
 from app.database.engine import Database, new_id, timestamp, utcnow
@@ -116,10 +118,60 @@ def prepared_restore(
         candidate.executemany(
             "INSERT INTO backup_records VALUES (?, ?, ?, ?, ?, ?, ?)", current_backups
         )
+        # Restore must not renew today's provider budget or a consumed single-use permission.
+        current_admissions = live.execute(
+            "SELECT request_id, budget_day, tier, trigger_source, status, reserved_tokens, "
+            "created_at, expires_at FROM ai_admissions WHERE budget_day >= date('now', '-1 day')"
+        ).fetchall()
+        candidate.executemany(
+            "INSERT INTO ai_admissions VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(request_id) DO UPDATE SET status=excluded.status, expires_at=excluded.expires_at",
+            current_admissions,
+        )
+        breaker = live.execute(
+            "SELECT key, cursor, next_run_at, updated_at FROM scheduler_state WHERE key='ai.agy.circuit'"
+        ).fetchone()
+        candidate.execute("DELETE FROM scheduler_state WHERE key='ai.agy.circuit'")
+        if breaker:
+            candidate.execute("INSERT INTO scheduler_state VALUES (?, ?, ?, ?)", breaker)
         candidate.execute(
             "UPDATE index_jobs SET status='pending', started_at=NULL, finished_at=NULL, paused_at=NULL, "
             "error_message=NULL, total_files=0, processed_files=0, succeeded_files=0, failed_files=0 "
             "WHERE status IN ('scanning', 'parsing')"
+        )
+        # The snapshot cannot establish whether a file operation or delivery happened later.
+        candidate.execute(
+            "UPDATE automation_events SET status='quarantined' WHERE status='pending'"
+        )
+        candidate.execute(
+            "UPDATE automation_action_runs SET status='failed', error_message='AUTOMATION_RESTORE_REVIEW', "
+            "finished_at=CURRENT_TIMESTAMP WHERE status IN ('pending', 'retrying')"
+        )
+        candidate.execute(
+            "UPDATE automation_runs SET status='failed', error_message='AUTOMATION_RESTORE_REVIEW', "
+            "finished_at=CURRENT_TIMESTAMP WHERE status IN ('queued', 'running')"
+        )
+        candidate.execute(
+            "UPDATE notification_outbox SET status='DELIVERY_UNKNOWN', lease_until=NULL, "
+            "updated_at=CURRENT_TIMESTAMP WHERE status IN ('PENDING', 'SENDING')"
+        )
+        # Keep delivery tombstones that were created after the snapshot.
+        sent = live.execute(
+            "SELECT id, dedup_key, provider_uuid, recipient, kind, payload_json, "
+            "CASE WHEN status='SENDING' THEN 'DELIVERY_UNKNOWN' ELSE status END, attempt_count, "
+            "available_at, NULL, last_error, created_at, updated_at, sent_at "
+            "FROM notification_outbox WHERE status IN ('SENT', 'SENDING', 'DELIVERY_UNKNOWN') "
+            "AND updated_at >= datetime('now', '-7 days')"
+        ).fetchall()
+        candidate.executemany(
+            "INSERT INTO notification_outbox VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(dedup_key) DO UPDATE SET status=excluded.status, "
+            "lease_until=NULL, sent_at=excluded.sent_at, attempt_count=excluded.attempt_count",
+            sent,
+        )
+        candidate.execute(
+            "UPDATE asset_operations SET status='RECOVERY_REQUIRED', lease_until=NULL, worker_id=NULL, "
+            "updated_at=CURRENT_TIMESTAMP WHERE status IN ('PLANNED', 'VALIDATED', 'EXECUTING', 'UNDO_PENDING')"
         )
     check_integrity(candidate)
     if candidate.execute("PRAGMA foreign_key_check").fetchone() is not None:
@@ -166,6 +218,8 @@ class BackupService:
                     raise
                 self.retain(directory, keep_last_n)
         except (sqlite3.Error, OSError) as exc:
+            with suppress(SQLAlchemyError), self.db.write() as conn:
+                publish(conn, "backup.failed", f"backup.failed:{new_id()}", {})
             raise ApiError(
                 503, "BACKUP_CREATE_FAILED", "Unable to create a database backup."
             ) from exc

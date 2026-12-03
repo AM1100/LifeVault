@@ -110,7 +110,7 @@ def test_0005_upgrade_adds_metrics_and_preserves_existing_data(tmp_path):
             )
             command.upgrade(config, "head")
             command.check(config)
-            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0006"
+            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0007"
             assert (
                 conn.scalar(text("SELECT value_json FROM settings WHERE key='theme'")) == '"light"'
             )
@@ -130,6 +130,11 @@ def test_0005_upgrade_adds_metrics_and_preserves_existing_data(tmp_path):
                 "total_tokens",
                 "error_message",
                 "created_at",
+                "request_id",
+                "trigger_source",
+                "retry_count",
+                "fallback_reason",
+                "tokens_estimated",
             }
     finally:
         db.engine.dispose()
@@ -144,7 +149,7 @@ def test_config_env_and_settings_legacy_alias(vault, monkeypatch):
     assert configured.agy_allowed_models == {"fixture-l2", "fixture-l3"}
 
     settings = vault.client.get(SETTINGS).json()
-    assert settings["version"] == "0.4.0"
+    assert settings["version"] == "0.4.1-rc.1"
     assert settings["agy_model"] == settings["agy_l2_model"] == L2
     assert settings["agy_l3_model"] == L3
     patch = vault.client.patch(SETTINGS, headers=vault.csrf, json={"agy_model": L3})

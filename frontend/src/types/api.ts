@@ -301,7 +301,7 @@ export interface OrganizeMetrics {
   by_model: Record<string, TierMetric>
 }
 
-export interface SettingsResponse extends OrganizeSettings {
+export interface SettingsResponse extends OrganizeSettings, AutomationSettingsExtension {
   theme: ThemeMode
   default_view_mode: 'list' | 'grid'
   exclude_patterns_global: string[]
@@ -382,4 +382,271 @@ export interface HealthResponse {
   version: string
   db: string
   fts5: boolean
+}
+
+// ---------- v0.4 Automation, Unified Inbox, Activity, Health & Notifications ----------
+
+export type AutomationTrigger =
+  | 'asset.received'
+  | 'asset.indexed'
+  | 'asset.ocr_completed'
+  | 'asset.duplicate_detected'
+  | 'asset.pending_review'
+  | 'storage.low_space'
+  | 'storage.unavailable'
+  | 'storage.recovered'
+  | 'task.failed'
+  | 'task.stalled'
+  | 'backup.failed'
+  | 'schedule.daily'
+  | 'manual.trigger'
+
+export interface AutomationRule {
+  rule_id: string
+  name: string
+  description: string
+  enabled: boolean
+  dry_run: boolean
+  priority: number
+  trigger: AutomationTrigger | string
+  conditions: Record<string, unknown>
+  actions: Array<Record<string, unknown>>
+  version: number
+  cooldown_seconds: number
+  max_executions: number | null
+  execution_count: number
+  last_executed_at: string | null
+  last_error: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface AutomationRulePatch {
+  enabled?: boolean
+  dry_run?: boolean
+  priority?: number
+  cooldown_seconds?: number
+  max_executions?: number | null
+  conditions?: Record<string, unknown>
+  actions?: Array<Record<string, unknown>>
+}
+
+export interface AutomationRun {
+  run_id: string
+  event_id: string
+  rule_id: string
+  rule_name?: string
+  rule_version: number
+  dry_run: boolean
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'skipped' | 'suppressed' | string
+  matched: boolean
+  actions_planned: number
+  actions_succeeded: number
+  actions_failed: number
+  error_message: string | null
+  started_at: string | null
+  finished_at: string | null
+  created_at: string
+}
+
+export interface AutomationDryRunResult {
+  rule_id: string
+  rule_version: number
+  matched: boolean
+  planned_actions: Array<{
+    ordinal: number
+    action_type: string
+    params: Record<string, unknown>
+    would_execute: boolean
+    reason?: string | null
+  }>
+}
+
+export type InboxItemStatus =
+  | 'RECEIVING'
+  | 'RECEIVED'
+  | 'PROCESSING'
+  | 'PENDING_REVIEW'
+  | 'ARCHIVING'
+  | 'ARCHIVED'
+  | 'FAILED'
+  | 'CANCELLED'
+  | 'UNDONE'
+
+export type InboxChannel =
+  | 'feishu_file'
+  | 'feishu_image'
+  | 'feishu_note'
+  | 'web_upload'
+  | 'local_watch'
+
+export interface UnifiedInboxItem {
+  item_id: string
+  channel: InboxChannel | string
+  filename: string
+  relative_path: string | null
+  size_bytes: number
+  sha256: string | null
+  status: InboxItemStatus | string
+  asset_id: string | null
+  duplicate_of_asset_id: string | null
+  ocr_status: string | null
+  index_status: string | null
+  suggested_folder: string | null
+  suggested_tags: string[]
+  suggested_summary: string | null
+  confidence: number | null
+  failure_reason: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface UnifiedInboxResponse {
+  items: UnifiedInboxItem[]
+  total: number
+  counts: Record<string, number>
+}
+
+export interface InboxBatchPreviewItem {
+  item_id: string
+  filename: string
+  source_path: string | null
+  target_path: string | null
+  conflict: string | null
+  can_apply: boolean
+}
+
+export interface AuditEventItem {
+  id: string
+  event_type: string
+  actor_type: 'user_web' | 'user_feishu' | 'automation_rule' | 'background_task' | 'system_recovery' | string
+  actor_id: string | null
+  asset_id: string | null
+  operation_id: string | null
+  rule_id: string | null
+  rule_version: number | null
+  summary: string
+  details: Record<string, unknown>
+  undo_supported: boolean
+  undone: boolean
+  created_at: string
+}
+
+export interface AssetOperationItem {
+  operation_id: string
+  asset_id: string | null
+  operation_type: string
+  source_path: string | null
+  destination_path: string | null
+  sha256_before: string | null
+  sha256_after: string | null
+  actor_type: string
+  rule_id: string | null
+  rule_version: number | null
+  status:
+    | 'PLANNED'
+    | 'VALIDATED'
+    | 'EXECUTING'
+    | 'COMMITTED'
+    | 'FAILED'
+    | 'RECOVERY_REQUIRED'
+    | 'UNDO_PENDING'
+    | 'UNDONE'
+    | 'UNDO_FAILED'
+    | string
+  undo_supported: boolean
+  undo_deadline: string | null
+  failure_reason: string | null
+  created_at: string
+  completed_at: string | null
+}
+
+export type ServiceHealthLevel = 'HEALTHY' | 'DEGRADED' | 'UNAVAILABLE' | 'UNKNOWN'
+
+export interface HealthServiceEntry {
+  name: string
+  status: ServiceHealthLevel
+  detail: string | null
+  checked_at: string | null
+}
+
+export interface HealthIncidentItem {
+  id: string
+  incident_key: string
+  category: string
+  severity: 'INFO' | 'WARNING' | 'CRITICAL' | string
+  status: 'active' | 'resolved' | string
+  message: string
+  first_seen_at: string
+  last_seen_at: string
+  resolved_at: string | null
+}
+
+export interface HealthOverviewResponse {
+  overall_status: ServiceHealthLevel
+  services: HealthServiceEntry[]
+  storage: StorageSourceStatus[]
+  tasks: {
+    queued: number
+    running: number
+    failed: number
+    stalled: number
+    oldest_queued_seconds: number | null
+  }
+  ai_budget: {
+    l2_bg_used: number
+    l2_bg_limit: number
+    l3_used: number
+    l3_limit: number
+    circuit_open: boolean
+    circuit_until: string | null
+  }
+  last_backup: BackupRecord | null
+  active_incidents: HealthIncidentItem[]
+  recent_recoveries: HealthIncidentItem[]
+  checked_at: string
+}
+
+export interface NotificationOutboxItem {
+  id: string
+  severity: 'INFO' | 'WARNING' | 'CRITICAL' | string
+  category: string
+  dedup_key: string
+  status: 'PENDING' | 'SENDING' | 'SENT' | 'FAILED' | 'SUPPRESSED' | 'DELIVERY_UNKNOWN' | string
+  title: string
+  attempt_count: number
+  last_error: string | null
+  created_at: string
+  sent_at: string | null
+}
+
+export interface DailyBriefPreview {
+  date_local: string
+  timezone: string
+  text: string
+  stats: Record<string, unknown>
+}
+
+export interface AutomationSettingsExtension {
+  ai_daily_bg_l2_limit?: number
+  ai_daily_l3_limit?: number
+  ai_l2_timeout_s?: number
+  ai_l3_timeout_s?: number
+  ai_circuit_failures?: number
+  ai_circuit_cooldown_s?: number
+  ai_data_policy?: 'deny' | 'metadata_only' | 'snippet' | 'explicit_once'
+  notify_enabled?: boolean
+  notify_quiet_start?: string
+  notify_quiet_end?: string
+  notify_quiet_allow_critical?: boolean
+  notify_cooldown_minutes?: number
+  notify_timezone?: string
+  daily_brief_enabled?: boolean
+  daily_brief_time?: string
+  disk_warn_free_pct?: number
+  disk_warn_free_gb?: number
+  disk_crit_free_pct?: number
+  disk_crit_free_gb?: number
+  audit_retention_days?: number
+  inbox_max_file_mb?: number
 }

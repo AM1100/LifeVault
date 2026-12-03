@@ -1,5 +1,6 @@
 from datetime import UTC, date, datetime, time
 from typing import Annotated, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
     AfterValidator,
@@ -106,7 +107,46 @@ class BatchTags(Input):
     action: Literal["add", "remove"]
 
 
+def validate_timezone(value):
+    try:
+        ZoneInfo(value)
+    except (ValueError, ZoneInfoNotFoundError):
+        raise ValueError("Choose a valid IANA time zone.") from None
+    return value
+
+
+LocalTime = Annotated[str, StringConstraints(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")]
+LocalZone = Annotated[
+    str, StringConstraints(min_length=1, max_length=80), AfterValidator(validate_timezone)
+]
+
+
+AIDataPolicy = Literal["deny", "metadata_only", "snippet", "explicit_once"]
+
+
 class PreferencesPatch(Patch):
+    notify_enabled: bool | None = None
+    notify_quiet_start: LocalTime | None = None
+    notify_quiet_end: LocalTime | None = None
+    notify_quiet_allow_critical: bool | None = None
+    notify_cooldown_minutes: Annotated[int, Field(ge=0, le=1440)] | None = None
+    notify_timezone: LocalZone | None = None
+    daily_brief_enabled: bool | None = None
+    daily_brief_time: LocalTime | None = None
+    disk_warn_free_pct: Annotated[int, Field(ge=1, le=99)] | None = None
+    disk_crit_free_pct: Annotated[int, Field(ge=0, le=98)] | None = None
+    disk_warn_free_gb: Annotated[int, Field(ge=0, le=100000)] | None = None
+    disk_crit_free_gb: Annotated[int, Field(ge=0, le=100000)] | None = None
+    audit_retention_days: Annotated[int, Field(ge=1, le=3650)] | None = None
+    ai_daily_bg_l2_limit: Annotated[int, Field(ge=0, le=10000)] | None = None
+    ai_daily_user_l2_limit: Annotated[int, Field(ge=0, le=10000)] | None = None
+    ai_daily_l3_limit: Annotated[int, Field(ge=0, le=1000)] | None = None
+    ai_l2_timeout_s: Annotated[int, Field(ge=1, le=120)] | None = None
+    ai_l3_timeout_s: Annotated[int, Field(ge=1, le=180)] | None = None
+    ai_circuit_failures: Annotated[int, Field(ge=1, le=50)] | None = None
+    ai_circuit_cooldown_s: Annotated[int, Field(ge=1, le=86400)] | None = None
+    ai_data_policy: AIDataPolicy | None = None
+    inbox_max_file_mb: Annotated[int, Field(ge=1, le=4096)] | None = None
     theme: Literal["dark", "light"] | None = None
     default_view_mode: Literal["list", "grid"] | None = None
     exclude_patterns_global: Patterns | None = None

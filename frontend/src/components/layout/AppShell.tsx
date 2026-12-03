@@ -18,8 +18,10 @@ import {
   ShieldCheck,
   Copy,
   ScanText,
-  HardDrive,
   Inbox,
+  Workflow,
+  History,
+  HeartPulse,
 } from 'lucide-react'
 import { useTheme } from '@/hooks/useTheme'
 import { useAuth } from '@/hooks/useAuth'
@@ -33,11 +35,13 @@ const NAV_ITEMS = [
   { to: '/', label: '概览', icon: Home, end: true },
   { to: '/search', label: '智能搜索', icon: Search, end: false },
   { to: '/inbox', label: '智能收件箱', icon: Inbox, end: true },
+  { to: '/automations', label: '自动化', icon: Workflow, end: false },
+  { to: '/activity', label: '动态审计', icon: History, end: false },
+  { to: '/health', label: '系统健康', icon: HeartPulse, end: false },
   { to: '/assets', label: '资产库', icon: FolderOpen, end: false },
   { to: '/tags', label: '标签分类', icon: Tag, end: false },
   { to: '/duplicates', label: '重复文件', icon: Copy, end: false },
   { to: '/ocr', label: 'OCR 识别', icon: ScanText, end: false },
-  { to: '/storage', label: '存储监控', icon: HardDrive, end: false },
   { to: '/jobs', label: '任务中心', icon: Activity, end: false },
 ]
 
@@ -186,7 +190,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="flex items-center justify-between px-1.5 pt-1">
           {!collapsed && (
             <span className="text-[11.5px] text-[var(--text-muted)] truncate pl-1">
-              {user?.username ?? 'admin'} · v0.4.0
+              {user?.username ?? 'admin'} · v0.4.1-rc.1
             </span>
           )}
           <div className="flex items-center gap-0.5">

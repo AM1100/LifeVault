@@ -15,6 +15,7 @@ from pydantic import (
     field_validator,
 )
 
+from app.ai.gateway import Gateway, policy_settings, prepare_context
 from app.ai.routing import Tier
 from app.ai.telemetry import record_call
 from app.core.config import AGY_MODEL_PATTERN
@@ -57,6 +58,7 @@ class AgyClient:
     def __init__(self, config, db=None):
         self.config = config
         self.db = db
+        self.gateway = Gateway(db)
         self.url = config.agy_bridge_url.rstrip("/")
         self.token = config.agy_bridge_token
         self.timeout = config.agy_timeout_seconds
@@ -91,6 +93,10 @@ class AgyClient:
                 raise ValueError
             return json.loads(raw)
         except HTTPError as exc:
+            if exc.code in {401, 403}:
+                raise ApiError(
+                    502, "AGY_AUTH_FAILED", "The AGY bridge refused authentication."
+                ) from exc
             if exc.code == 429:
                 raise ApiError(429, "AGY_BUSY", "The AGY bridge is busy.") from exc
             if exc.code == 400:
@@ -98,7 +104,9 @@ class AgyClient:
                     502, "AGY_REQUEST_REJECTED", "The AGY bridge rejected the request."
                 ) from exc
             if exc.code == 503:
-                raise ApiError(503, "AGY_UNAVAILABLE", "The AGY bridge is unavailable.") from exc
+                raise ApiError(
+                    503, "AGY_UNAVAILABLE", "The AGY bridge is unavailable.", {"retryable": True}
+                ) from exc
             if exc.code == 504:
                 raise ApiError(504, "AGY_TIMEOUT", "The AGY bridge timed out.") from exc
             raise ApiError(
@@ -128,7 +136,6 @@ class AgyClient:
             model,
             context,
             intent_output.validate_python,
-            timeout=min(self.timeout, 50),
         )
 
     def feishu_qa(self, model, context, *, tier: Tier = "L2"):
@@ -139,19 +146,51 @@ class AgyClient:
             model,
             context,
             QAOutput.model_validate,
-            timeout=min(self.timeout, 50),
         )
 
     def call(self, path, task_type, tier, model, context, validate, *, timeout=None):
         start = monotonic()
         meta = {}
         error = "The AGY call did not complete."
+        error_code = "AGY_UNAVAILABLE"
+        request_id = None
+        estimate = None
+        retry_count = 0
+        source = "background" if task_type == "organize" else "user"
+        policy = policy_settings(self.db, self.config)
         try:
             if not self.config.agy_model_allowed(model):
                 raise ApiError(
                     422, "AGY_MODEL_NOT_ALLOWED", "The selected AGY model is not allowed."
                 )
-            data = self.request(path, {**context, "model": model}, timeout=timeout)
+            if not self.configured:
+                raise ApiError(409, "AGY_NOT_CONFIGURED", "The AGY bridge is not configured.")
+            raw = context["context"] if task_type == "organize" else context
+            cleaned, source, estimate, authorization_key = prepare_context(
+                task_type, tier, raw, policy
+            )
+            duration = min(
+                timeout or self.timeout,
+                policy["ai_l2_timeout_s" if tier == "L2" else "ai_l3_timeout_s"],
+            )
+            request_id = self.gateway.reserve(
+                tier, source, estimate, policy, duration, authorization_key=authorization_key
+            )
+            payload = {"context": cleaned} if task_type == "organize" else cleaned
+            body = {**payload, "model": model}
+            request_started = monotonic()
+            try:
+                data = self.request(path, body, timeout=duration)
+            except ApiError as exc:
+                remaining = duration - (monotonic() - request_started)
+                if (
+                    not exc.details.get("retryable")
+                    or remaining < 1
+                    or not self.gateway.charge_retry(request_id, tier, source, estimate, policy)
+                ):
+                    raise
+                retry_count = 1
+                data = self.request(path, body, timeout=remaining)
             if not isinstance(data, dict):
                 raise TypeError
             if isinstance(data.get("meta"), dict):
@@ -162,15 +201,19 @@ class AgyClient:
                     )
                 meta = data["meta"]
             result = validate(data["structured_output"])
-            error = None
+            error = error_code = None
             return result
         except ApiError as exc:
             error = exc.message
+            error_code = exc.code
             raise
         except (KeyError, TypeError, ValidationError) as exc:
             error = "The AGY bridge returned invalid structured output."
+            error_code = "AGY_INVALID_RESPONSE"
             raise ApiError(502, "AGY_INVALID_RESPONSE", error) from exc
         finally:
+            if request_id:
+                self.gateway.release(request_id, error_code=error_code, policy=policy)
             record_call(
                 self.db,
                 task_type=task_type,
@@ -181,6 +224,11 @@ class AgyClient:
                 error=error,
                 elapsed_ms=round((monotonic() - start) * 1000),
                 meta=meta,
+                request_id=request_id,
+                trigger_source=source,
+                fallback_reason=error_code,
+                estimate=estimate,
+                retry_count=retry_count,
             )
 
     def health(self):

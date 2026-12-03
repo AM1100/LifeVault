@@ -26,6 +26,10 @@ dev = ["httpx>=0.28,<1", "pytest>=8,<10", "ruff>=0.11,<1"]
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+markers = [
+    "live: external-service tests that require separate authorization",
+    "slow: tests with a longer runtime than the standard suite",
+]
 
 [tool.ruff]
 target-version = "py312"

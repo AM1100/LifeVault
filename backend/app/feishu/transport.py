@@ -14,7 +14,7 @@ from queue import Empty, Queue
 from threading import BoundedSemaphore, Thread, Timer
 from time import monotonic
 from urllib.parse import parse_qs, quote, urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 API_HOST = "open.feishu.cn"
 DISCOVERY_PATH = "/callback/ws/endpoint"
@@ -35,6 +35,20 @@ class FeishuUnavailable(Exception):
 
 
 class Oversize(FeishuUnavailable):
+    pass
+
+
+class FeishuRateLimited(FeishuUnavailable):
+    def __init__(self, retry_after=None):
+        super().__init__("FEISHU_RATE_LIMITED")
+        self.retry_after = retry_after
+
+
+class FeishuDeliveryUnknown(FeishuUnavailable):
+    pass
+
+
+class FeishuSendRejected(FeishuUnavailable):
     pass
 
 
@@ -175,7 +189,13 @@ class Transport:
             connection.request(method, path, body=body, headers=headers or {})
             connection.sock.settimeout(connection.remaining())
             with connection.getresponse() as response:
-                if response.status != 200:
+                proactive = path == "/open-apis/im/v1/messages?receive_id_type=chat_id"
+                if response.status == 429 and proactive:
+                    hint = response.getheader("Retry-After", "")
+                    raise FeishuRateLimited(min(3600, int(hint)) if hint.isdecimal() else None)
+                if response.status != 200 and not (proactive and response.status == 400):
+                    if proactive and response.status in {301, 302, 303, 307, 308, 401, 403, 404}:
+                        raise FeishuSendRejected("FEISHU_SEND_REJECTED")
                     raise FeishuUnavailable("FEISHU_HTTP_FAILED")
                 if (
                     media
@@ -312,6 +332,56 @@ class Transport:
             payload=payload,
             headers=self.authorization(),
         )["data"]["message_id"]
+
+    def send(self, chat_id, text, delivery_uuid):
+        if chat_id not in self.config.feishu_allowed_chat_ids or not ID.fullmatch(chat_id):
+            raise FeishuSendRejected("FEISHU_RECIPIENT_DENIED")
+        try:
+            key = str(UUID(delivery_uuid))
+        except (ValueError, TypeError, AttributeError):
+            raise FeishuSendRejected("FEISHU_INVALID_UUID") from None
+        # Token acquisition happens before attempting the delivery, so it is safe to retry.
+        try:
+            headers = self.authorization()
+        except (OSError, ValueError, KeyError, FeishuUnavailable) as exc:
+            raise FeishuRateLimited() from exc
+        headers["Content-Type"] = "application/json"
+        payload = json.dumps(
+            {
+                "receive_id": chat_id,
+                "msg_type": "text",
+                "uuid": key,
+                "content": json.dumps({"text": text}, ensure_ascii=False),
+            },
+            ensure_ascii=False,
+        ).encode()
+        try:
+            with self.request(
+                "POST",
+                "/open-apis/im/v1/messages?receive_id_type=chat_id",
+                body=payload,
+                headers=headers,
+                timeout=10,
+            ) as chunks:
+                data = json.loads(b"".join(chunks))
+            if data["code"] == 230020:
+                raise FeishuRateLimited()
+            if data["code"] != 0:
+                raise FeishuSendRejected("FEISHU_SEND_REJECTED")
+            if not data["data"]["message_id"]:
+                raise ValueError
+            return data["data"]["message_id"]
+        except (FeishuRateLimited, FeishuSendRejected):
+            raise
+        except (
+            OSError,
+            http.client.HTTPException,
+            ValueError,
+            TypeError,
+            KeyError,
+            FeishuUnavailable,
+        ):
+            raise FeishuDeliveryUnknown("FEISHU_DELIVERY_UNKNOWN") from None
 
 
 async def receive_events(transport, ingest, connected):
