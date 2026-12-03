@@ -5,6 +5,7 @@ import { api } from '@/lib/api'
 import { formatBytes, formatDateTime } from '@/lib/format'
 import { OrganizeSettingsPanel } from '@/components/ui/OrganizeSettingsPanel'
 import { FeishuSettingsPanel } from '@/components/ui/FeishuSettingsPanel'
+import { AutomationSettingsPanel } from '@/components/ui/AutomationSettingsPanel'
 import { useTheme } from '@/hooks/useTheme'
 import { useToast } from '@/hooks/useToast'
 import {
@@ -412,6 +413,8 @@ export function SettingsPage() {
       <FeishuSettingsPanel />
 
       {/* System Runtime Info */}
+      {settingsQuery.data && <AutomationSettingsPanel settings={settingsQuery.data} />}
+
       {settingsQuery.data && (
         <section
           className="rounded-lg border p-4 space-y-1.5 text-[12px] text-[var(--text-secondary)]"
