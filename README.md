@@ -1,53 +1,85 @@
-# LifeVault v0.1.0
+# LifeVault
 
-> **Your digital life, in your hands.**
+> **你的数字人生，完全掌握在自己手中。**
 
-LifeVault is a **Local-first, Privacy-first, Lightweight** personal digital asset management system designed for Debian 12 low-power hardware (Intel Core i3-8140U / 8GB RAM / 128GB SSD) and Linux desktop development.
+**LifeVault** 是一款 **本地优先（Local-first）、隐私优先（Privacy-first）、轻量高效** 的个人数字资产管理系统，专为低功耗 Debian 12 小主机（如 Intel Core i3-8140U / 8GB RAM / 128GB SSD）以及个人 Linux 工作站/NAS 环境设计。
 
-## Core Capabilities (v0.1.0)
+系统 **100% 本地离线运行**，不上传任何个人文件、不依赖外部云端 API，在保护原始归档目录只读安全的前提下，提供中英文全文检索、语义混合检索、本地 OCR、重复文件治理与在线热备份等完整能力。
 
-- **Authorized Local Data Sources**: Whitelist-only local directories with custom exclusion rules and read-only protection of original files.
-- **Incremental Indexing Engine**: Detects created, modified, deleted, and moved files with SHA-256 checksums, single-worker non-blocking jobs, restart recovery, and error isolation.
-- **Multi-Format Extraction**: PDF (`pypdf`, page-aware text + scanned PDF detection), Markdown, TXT, Images (`Pillow` + EXIF + thumbnail cache), and Code (`.py`, `.c`, `.cpp`, `.js`, `.ts`, `.json`).
-- **Chinese + English Full-Text Search**: SQLite WAL + FTS5 combined with `jieba` segmentation (supporting 2-char Chinese terms such as `电机`, `极限`, `列表`, plus 1-char fallback), HTML-escaped `<mark>` snippets, and PDF page hints.
-- **Virtual Categories & Tags**: Organize assets without modifying original files.
-- **Linear-Inspired Web UI**: Compact, keyboard-first (`Ctrl+K`, `/`, `Esc`) React + TypeScript interface with Dark and Light themes.
-- **Docker Compose Deployment**: Multi-stage non-root builds (`python:3.12-slim-bookworm` + `nginx-unprivileged`), persistent SQLite/thumbnail volumes, and `:ro` asset mounts.
+---
 
-## Project Layout
+## 核心特性（v0.2.1）
+
+### 1. 安全的读写分离存储与外接硬盘保护
+- **授权白名单数据源**：仅索引明确授权的本地目录，支持自定义排除规则，支持按目录配置 `.lifevault-source` 哨兵文件。
+- **只读归档保护（`:ro`）**：主归档目录以只读方式挂载进容器，所有分类、标签与索引操作绝不修改或删除原始文件；对只读源调用删除接口会强制返回 `403 READ_ONLY_SOURCE`。
+- **独立上传收件箱（`:rw`）**：支持通过 Web 界面或 `POST /api/v1/assets/upload` 安全上传文件到独立可写收件箱并自动入库索引，并支持对上传收件箱内的资产执行单条或批量安全删除。
+- **外接硬盘空目录熔断**：扫描前校验挂载状态与哨兵文件，若已索引数据源突然变为空目录（如外接硬盘掉线/卸载），立即触发熔断并 **100% 保留原有资产与索引记录**。
+
+### 2. 中英文全文 + 向量混合检索
+- **SQLite WAL + FTS5 + `jieba` 分词**：支持中文 2 字/多字词切分（附带单字回退）、HTML 安全转义 `<mark>` 高亮片段以及 PDF 页码定位。
+- **本地混合向量检索（Hybrid Search）**：基于 SQLite BLOB `float32` 向量与倒数排名融合（RRF），默认融合关键词 BM25 与语义相似度得分，并提供每条命中结果的**可解释性说明（Explanation）**。
+- **检索模式与历史**：支持 `hybrid` / `keyword` / `semantic` 三种模式切换；支持开关控制的检索历史记录（上限 200 条，支持 CSRF 保护的一键清空）。
+
+### 3. 本地离线 OCR 与多格式解析
+- **多格式内容提取**：支持 PDF（`pypdf` 分页提取 + 扫描版检测）、Markdown、TXT、图片（`Pillow` + EXIF + 缩略图缓存）以及常见代码文件（`.py` / `.c` / `.cpp` / `.js` / `.ts` / `.json` 等）。
+- **本地 CPU RapidOCR 流水线**：基于 `rapidocr-onnxruntime` + `pypdfium2` 在独立可回收子进程中按需运行，支持图片与扫描版 PDF 文本识别；**v0.2.1 起支持高分辨率手机照片（最高 80MP）自动按比例缩放与 EXIF 方向自动纠正**，识别结果实时写回 FTS5 与向量索引。
+
+### 4. 资产治理与系统可靠性
+- **统一优先级任务中心**：单 Worker 异步队列，支持扫描、重索引、去重、向量化、OCR 等任务优先级调度，支持暂停/恢复与服务重启恢复。
+- **SHA-256 重复文件分析**：按内容哈希精准识别重复资产，展示可回收空间统计并支持报告导出。
+- **SQLite WAL 在线热备与恢复**：支持一键创建数据库备份、完整性校验（`verify`）与带恢复前快照保护的一键恢复（`restore`）。
+- **AI 模型注册表与存储状态面板**：统一管理本地 OCR / 向量模型启用状态，实时监控各数据源磁盘容量与健康状态。
+- **Linear 风格现代化 Web UI**：基于 React + TypeScript + Tailwind 构建，支持深色/浅色主题及键盘快捷键（`Ctrl+K`、`/`、`Esc`）。
+
+---
+
+## 项目目录结构
 
 ```text
 LifeVault/
-├── backend/       # FastAPI + SQLAlchemy + Alembic + SQLite WAL/FTS5 (10 core tables + assets_fts)
-├── frontend/      # React + TypeScript strict + Vite + Tailwind + Linear Design System
-├── docs/          # Architecture, API, DB, Security, Search, UI, QA & RC1 Acceptance docs
-├── tests/         # Independent QA, security, live-Docker & performance acceptance tests
-├── compose.yaml   # Production Docker Compose configuration (isolated from host services)
-├── AGENTS.md      # Multi-agent engineering constitution
-└── .env.example   # Environment configuration template
+├── backend/       # FastAPI + SQLAlchemy + Alembic + SQLite WAL/FTS5 + RapidOCR
+├── frontend/      # React + TypeScript + Vite + Tailwind（Linear 风格界面）
+├── docs/          # 架构设计、API 规范、数据库、安全、检索、部署与 QA 验收报告
+├── tests/         # 独立 QA、安全、性能与容器集成测试套件
+├── compose.yaml   # 生产级 Docker Compose 配置（非 root 运行，读写分离挂载）
+└── .env.example   # 环境变量配置模板
 ```
 
-## Quick Start 1 — Docker Compose (Recommended for Deployment)
+---
+
+## 快速开始
+
+### 方式一：Docker Compose 部署（推荐）
 
 ```bash
-cd ~/Projects/LifeVault
+git clone https://github.com/AM1100/LifeVault.git
+cd LifeVault
 cp .env.example .env
-# Edit .env:
-#   1. Set a strong LIFEVAULT_ADMIN_PASSWORD
-#   2. Set LIFEVAULT_HOST_ASSETS_DIR to your read-only host asset directory
-#   3. Set LIFEVAULT_COOKIE_SECURE=true behind HTTPS (keep false only for plain-HTTP LAN)
+```
+
+按需编辑 `.env`：
+1. 设置强密码 `LIFEVAULT_ADMIN_PASSWORD`；
+2. 将 `LIFEVAULT_HOST_ASSETS_DIR` 指向你的只读归档目录（容器内挂载为 `/vault:ro`）；
+3. 将 `LIFEVAULT_HOST_UPLOADS_DIR` 指向可写上传收件箱目录（容器内挂载为 `/vault-uploads:rw`）；
+4. 若部署在 HTTPS 反向代理后，设置 `LIFEVAULT_COOKIE_SECURE=true`（纯局域网 HTTP 访问保持 `false`）。
+
+启动服务：
+
+```bash
 docker compose up -d --build
 ```
 
-Open `http://127.0.0.1:5173` (or your configured `LIFEVAULT_WEB_PORT`), sign in with `LIFEVAULT_ADMIN_USERNAME` / `LIFEVAULT_ADMIN_PASSWORD`, add `/vault` in **Settings → Data Sources**, and trigger an incremental scan.
+浏览器访问 `http://127.0.0.1:5173`（或你配置的 `LIFEVAULT_WEB_PORT`），使用配置的管理员账号密码登录，在 **设置 → 数据源** 中添加 `/vault` 即可触发首次增量扫描。
 
-## Quick Start 2 — Local Development (Without Docker)
+### 方式二：本地开发模式（不使用 Docker）
 
-> Note: The backend reads environment variables directly (`os.getenv`), so pass them via `env` (works in both `bash` and `fish`).
+> 提示：后端通过 `os.getenv` 直接读取环境变量，使用 `env` 传入可同时兼容 `bash` 与 `fish`。
 
-**Terminal 1 — Backend (`:8000`):**
+**终端 1 — 启动后端（`:8000`）：**
+
 ```bash
-cd ~/Projects/LifeVault/backend
+cd backend
 uv sync
 env LIFEVAULT_DATA_DIR=./data LIFEVAULT_DB_PATH=./data/lifevault.db uv run alembic upgrade head
 env LIFEVAULT_ENV=development \
@@ -55,23 +87,36 @@ env LIFEVAULT_ENV=development \
     LIFEVAULT_DATA_DIR=./data \
     LIFEVAULT_DB_PATH=./data/lifevault.db \
     LIFEVAULT_THUMBNAIL_DIR=./data/thumbnails \
-    LIFEVAULT_ALLOWED_ROOTS=/home/yang/LifeVault-Test \
+    LIFEVAULT_ALLOWED_ROOTS=/path/to/your/assets \
     LIFEVAULT_ADMIN_USERNAME=admin \
     LIFEVAULT_ADMIN_PASSWORD=change-me-dev-pass \
     uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-**Terminal 2 — Frontend (`:5173`):**
+**终端 2 — 启动前端（`:5173`）：**
+
 ```bash
-cd ~/Projects/LifeVault/frontend
+cd frontend
 npm install
 npm run dev -- --host 127.0.0.1 --port 5173
 ```
 
-Open `http://127.0.0.1:5173` in your browser.
+访问 `http://127.0.0.1:5173` 即可开始使用。
 
-## Verification & Documentation
+---
 
-- Run all tests: see [docs/TESTING.md](docs/TESTING.md)
-- Deployment & Debian 12 tuning: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
-- RC1 Final Acceptance Report: [docs/RC1_ACCEPTANCE_REPORT.md](docs/RC1_ACCEPTANCE_REPORT.md)
+## 版本演进
+
+- **`v0.1.0`**：基础架构、只读数据源、增量索引、SQLite FTS5 + `jieba` 中英文检索、Linear 风格前端与 Docker Compose 部署。
+- **`v0.1.1`**：读写分离安全文件上传（`POST /api/v1/assets/upload`）与上传后自动索引。
+- **`v0.1.2`**：上传收件箱资产安全删除（单条/批量），只读归档源强制保护。
+- **`v0.2.0`**：Alembic `0002`/`0003` 迁移、外接硬盘空目录熔断、统一优先级任务中心、SHA-256 重复文件检测、SQLite WAL 在线备份与恢复、AI 模型注册表、混合向量检索（RRF + 命中解释）、检索历史与本地 RapidOCR 流水线。
+- **`v0.2.1`**：修复高分辨率手机照片（>12MP）OCR 拒识问题，新增安全自动缩放（长边 2400px，防炸弹上限 80MP）与 EXIF 方向自动纠正；完善中文文档。
+
+---
+
+## 文档与测试
+
+- 测试说明：[docs/TESTING.md](docs/TESTING.md)
+- 部署与 Debian 12 调优：[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
+- 架构与安全文档：见 [docs/](docs/) 目录

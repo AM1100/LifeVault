@@ -134,7 +134,7 @@ def test_settings_tags_and_stats_endpoints(vault):
     client, headers = vault.client, vault.csrf
     initial = client.get(f"{API}/settings").json()
     assert initial["theme"] == "dark"
-    assert initial["index_max_workers"] == 1 and initial["version"] == "0.2.0"
+    assert initial["index_max_workers"] == 1 and initial["version"] == "0.2.1"
     (vault.root / "alpha.txt").write_text("alpha beta")
     (vault.root / "beta.md").write_text("alpha gamma")
     source = vault.register()

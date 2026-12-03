@@ -167,3 +167,20 @@ def test_real_ocr_for_png_and_image_only_pdf(vault):
         assert status == "completed"
     unloaded = vault.client.post(f"{API}/models/{OCR_ID}/unload", headers=vault.csrf)
     assert unloaded.status_code == 200 and not unloaded.json()["loaded"]
+
+
+def test_ocr_large_image_auto_downscale_and_bomb_guard():
+    import pytest
+    from app.extractors.ocr import MAX_OCR_EDGE, prepare_ocr_image
+
+    large_phone_photo = Image.new("RGB", (3072, 4096), "white")
+    prepared = prepare_ocr_image(large_phone_photo)
+    assert max(prepared.size) == MAX_OCR_EDGE
+    assert prepared.size == (1800, 2400)
+
+    class _FakeHugeImage:
+        width = 10000
+        height = 9000
+
+    with pytest.raises(ValueError, match="80MP"):
+        prepare_ocr_image(_FakeHugeImage())

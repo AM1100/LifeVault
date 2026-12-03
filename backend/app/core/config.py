@@ -5,7 +5,7 @@ from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 
 SQLITE_SIDECAR_SUFFIXES = ("", "-wal", "-shm", "-journal")
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 
 
 def env_bool(name: str, default: bool) -> bool:

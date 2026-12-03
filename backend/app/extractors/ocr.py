@@ -14,18 +14,36 @@ OCR_ID = "rapidocr-ppocrv4"
 DPI_SCALE = 150 / 72
 MAX_PAGES = 12
 MAX_PIXELS = 12_000_000
+MAX_INPUT_PIXELS = 80_000_000
+MAX_OCR_EDGE = 2400
 
 
 def installed() -> bool:
     return all(find_spec(name) is not None for name in ("rapidocr_onnxruntime", "pypdfium2"))
 
 
+def prepare_ocr_image(image):
+    from PIL import Image, ImageOps
+
+    if image.width * image.height > MAX_INPUT_PIXELS:
+        raise ValueError("Image exceeds maximum supported OCR resolution (80MP).")
+    normalized = ImageOps.exif_transpose(image)
+    if max(normalized.width, normalized.height) > MAX_OCR_EDGE or (
+        normalized.width * normalized.height > MAX_PIXELS
+    ):
+        normalized = normalized.copy()
+        resampling = getattr(Image, "Resampling", Image).LANCZOS
+        normalized.thumbnail((MAX_OCR_EDGE, MAX_OCR_EDGE), resampling)
+    if normalized.width * normalized.height > MAX_PIXELS:
+        raise ValueError("Image exceeds OCR pixel limit.")
+    return normalized
+
+
 def recognize_image(engine, image) -> str:
     import numpy as np
 
-    if image.width * image.height > MAX_PIXELS:
-        raise ValueError("Image exceeds OCR pixel limit.")
-    pixels = np.asarray(image.convert("RGB"))[:, :, ::-1].copy()
+    prepared = prepare_ocr_image(image)
+    pixels = np.asarray(prepared.convert("RGB"))[:, :, ::-1].copy()
     lines, _ = engine(pixels)
     if not lines:
         return ""
@@ -73,6 +91,7 @@ def ocr_loop(channel) -> None:
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
     from PIL import Image
 
+    Image.MAX_IMAGE_PIXELS = MAX_INPUT_PIXELS
     engine = None
     with channel:
         while True:
@@ -96,6 +115,10 @@ def ocr_loop(channel) -> None:
                             result = Extraction(
                                 text=recognize_image(engine, image), metadata={"text_source": "ocr"}
                             )
+            except ValueError as exc:
+                result = Extraction(
+                    status="failed", error=str(exc) or "OCR could not read the document."
+                )
             except Exception:
                 result = Extraction(status="failed", error="OCR could not read the document.")
             channel.send(result)
