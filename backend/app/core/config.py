@@ -5,7 +5,7 @@ from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 
 SQLITE_SIDECAR_SUFFIXES = ("", "-wal", "-shm", "-journal")
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 
 
 def env_bool(name: str, default: bool) -> bool:
@@ -75,6 +75,9 @@ class Config:
     upload_dir: Path | None = None
     backup_dir: Path | None = None
     models_dir: Path | None = None
+    agy_bridge_url: str = ""
+    agy_bridge_token: str = ""
+    agy_timeout_seconds: int = 75
 
     def __post_init__(self) -> None:
         state = self.data_dir or self.db_path.parent
@@ -135,6 +138,9 @@ class Config:
             upload_dir=Path(upload_dir) if upload_dir else None,
             backup_dir=Path(backup_dir) if backup_dir else None,
             models_dir=Path(models_dir) if models_dir else None,
+            agy_bridge_url=os.getenv("LIFEVAULT_AGY_BRIDGE_URL", "").strip(),
+            agy_bridge_token=os.getenv("LIFEVAULT_AGY_BRIDGE_TOKEN", ""),
+            agy_timeout_seconds=positive_int("LIFEVAULT_AGY_TIMEOUT_SECONDS", 75),
         )
 
     @property

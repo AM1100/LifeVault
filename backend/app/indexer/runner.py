@@ -4,9 +4,11 @@ from time import monotonic
 
 from sqlalchemy import func, select, update
 
+from app.ai.agy_client import AgyClient
 from app.ai.embedder import TextModels
 from app.ai.embedding_jobs import run_embeddings
 from app.ai.ocr_jobs import initialize_catalog, run_ocr
+from app.ai.organize_jobs import run_organize
 from app.core.errors import ApiError
 from app.core.source_mount import MountProblem
 from app.database.engine import utcnow
@@ -26,6 +28,7 @@ class JobRunner:
         self.parser = ParseWorker(config.parse_timeout_seconds)
         self.ocr_worker = OCRWorker(config.parse_timeout_seconds)
         self.text_models = TextModels(config.models_dir)
+        self.agy = AgyClient(config)
         self.scanner = Scanner(db, config, guard, self.parser)
         self.stop_signal = Event()
         self.work = Event()
@@ -111,6 +114,8 @@ class JobRunner:
                 run_embeddings(self, job, cancel_if_stopped)
             elif job["job_type"] == "ocr":
                 run_ocr(self, job, cancel_if_stopped)
+            elif job["job_type"] == "ai_organize":
+                run_organize(self, job, cancel_if_stopped)
             else:
                 raise ApiError(
                     409,

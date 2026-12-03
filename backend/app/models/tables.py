@@ -2,6 +2,7 @@ from sqlalchemy import (
     Boolean,
     Column,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -68,6 +69,16 @@ assets = Table(
     Column("error_message", Text),
     Column("metadata_json", Text, nullable=False, server_default="{}"),
     Column("thumbnail_path", Text),
+    Column("summary", Text),
+    Column("summary_source", Text, nullable=False, server_default="none"),
+    Column("organize_status", Text, nullable=False, server_default="unorganized"),
+    Column("suggested_folder", Text),
+    Column("suggested_tags_json", Text, nullable=False, server_default="[]"),
+    Column("suggested_summary", Text),
+    Column("organize_confidence", Float),
+    Column("organize_reason", Text),
+    Column("organize_error", Text),
+    Column("organized_at", DateTime),
     Column("created_at", DateTime, nullable=False),
     Column("updated_at", DateTime, nullable=False),
     UniqueConstraint("source_id", "relative_path"),
@@ -104,6 +115,7 @@ asset_tags = Table(
     metadata,
     Column("asset_id", ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True),
     Column("tag_id", ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True),
+    Column("source", Text, nullable=False, server_default="manual"),
 )
 index_jobs = Table(
     "index_jobs",
@@ -212,3 +224,27 @@ Index("idx_asset_embeddings_asset_model", asset_embeddings.c.asset_id, asset_emb
 Index("idx_asset_embeddings_chunk_id", asset_embeddings.c.chunk_id)
 Index("idx_asset_embeddings_model_dim", asset_embeddings.c.model_id, asset_embeddings.c.dim)
 Index("idx_ocr_job_assets_asset_id", ocr_job_assets.c.asset_id)
+
+
+organize_logs = Table(
+    "organize_logs",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("asset_id", ForeignKey("assets.id", ondelete="CASCADE"), nullable=False),
+    Column("action", Text, nullable=False),
+    Column("from_path", Text, nullable=False),
+    Column("to_path", Text, nullable=False),
+    Column("operator", Text, nullable=False),
+    Column("confidence", Float),
+    Column("reason", Text),
+    Column("created_at", DateTime, nullable=False),
+)
+Index(
+    "idx_organize_logs_asset_created", organize_logs.c.asset_id, organize_logs.c.created_at.desc()
+)
+organize_job_assets = Table(
+    "organize_job_assets",
+    metadata,
+    Column("job_id", ForeignKey("index_jobs.id", ondelete="CASCADE"), primary_key=True),
+    Column("asset_id", ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True),
+)

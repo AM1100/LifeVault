@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { act, render, screen, fireEvent } from '@testing-library/react'
 import { ThemeProvider } from '@/hooks/useTheme'
 import { AuthProvider } from '@/hooks/useAuth'
 import { LoginPage } from '@/pages/LoginPage'
@@ -22,14 +22,16 @@ vi.mock('@/lib/api', () => ({
 }))
 
 describe('LoginPage & ThemeProvider', () => {
-  it('renders login form, validates empty password, and toggles dark/light theme', () => {
-    render(
-      <ThemeProvider>
-        <AuthProvider>
-          <LoginPage />
-        </AuthProvider>
-      </ThemeProvider>,
-    )
+  it('renders login form, validates empty password, and toggles dark/light theme', async () => {
+    await act(async () => {
+      render(
+        <ThemeProvider>
+          <AuthProvider>
+            <LoginPage />
+          </AuthProvider>
+        </ThemeProvider>,
+      )
+    })
 
     expect(screen.getByText('LifeVault')).toBeInTheDocument()
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark')

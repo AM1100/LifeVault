@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { LayoutList, LayoutGrid, Download, Tag as TagIcon, ArrowUpDown, Upload, Trash2 } from 'lucide-react'
+import { LayoutList, LayoutGrid, Download, Tag as TagIcon, ArrowUpDown, Upload, Trash2, Folder, X } from 'lucide-react'
 import { api } from '@/lib/api'
 import { CATEGORY_LABELS, formatBytes, formatCompactDate } from '@/lib/format'
-import type { AssetCategory } from '@/types/api'
+import { ORGANIZE_STATUS_LABELS } from '@/lib/organize'
+import type { AssetCategory, OrganizeStatus } from '@/types/api'
 import { useToast } from '@/hooks/useToast'
 import {
   Button,
@@ -39,22 +40,46 @@ export function AssetsPage() {
 
   const category = (searchParams.get('category') ?? '') as AssetCategory | ''
   const tagIds = searchParams.get('tag_ids') ?? ''
+  const sourceId = searchParams.get('source_id') ?? undefined
+  const directory = searchParams.get('directory') ?? undefined
+  const directoryPrefix = searchParams.get('directory_prefix') ?? undefined
+  const statusFilter = searchParams.get('organize_status')
+  const organizeStatus = statusFilter && Object.hasOwn(ORGANIZE_STATUS_LABELS, statusFilter)
+    ? statusFilter as OrganizeStatus
+    : undefined
+  const activeFolder = directoryPrefix || directory
   const sortBy = (searchParams.get('sort_by') ?? 'modified_at') as 'name' | 'modified_at' | 'size_bytes'
   const sortOrder = (searchParams.get('sort_order') ?? 'desc') as 'asc' | 'desc'
   const page = Math.max(1, Number(searchParams.get('page') ?? '1') || 1)
 
   const assetsQuery = useQuery({
-    queryKey: ['assets', category, tagIds, sortBy, sortOrder, page],
+    queryKey: ['assets', category, tagIds, sortBy, sortOrder, page, sourceId, directory, directoryPrefix, organizeStatus],
     queryFn: () =>
       api.assets.list({
         category: category || undefined,
         tag_ids: tagIds || undefined,
+        source_id: sourceId,
+        directory,
+        directory_prefix: directoryPrefix,
+        organize_status: organizeStatus,
         sort_by: sortBy,
         sort_order: sortOrder,
         page,
         page_size: 30,
       }),
   })
+
+  const foldersQuery = useQuery({
+    queryKey: ['folders-tree'],
+    queryFn: api.folders.tree,
+    enabled: Boolean(sourceId),
+  })
+  const source = foldersQuery.data?.items.find((item) => item.source_id === sourceId)
+
+  useEffect(() => {
+    setSelectedIds([])
+    setPendingDeleteIds(null)
+  }, [searchParams])
 
   const tagsQuery = useQuery({
     queryKey: ['tags'],
@@ -88,6 +113,8 @@ export function AssetsPage() {
       void queryClient.invalidateQueries({ queryKey: ['assets'] })
       void queryClient.invalidateQueries({ queryKey: ['stats'] })
       void queryClient.invalidateQueries({ queryKey: ['tags'] })
+      void queryClient.invalidateQueries({ queryKey: ['folders-tree'] })
+      void queryClient.invalidateQueries({ queryKey: ['organize-inbox'] })
     },
     onError: (err) => toast(err instanceof Error ? err.message : '删除失败', 'error'),
   })
@@ -169,6 +196,31 @@ export function AssetsPage() {
           </div>
         </div>
       </div>
+
+      {(sourceId || activeFolder || organizeStatus) && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(sourceId || activeFolder) && (
+            <div className="inline-flex max-w-full items-center gap-1.5 rounded border px-2 text-[12px] text-[var(--text-secondary)]">
+              <Folder size={13} className="shrink-0" />
+              {source && <span className="shrink-0">{source.name}</span>}
+              {activeFolder && <span title={activeFolder} className="min-w-0 truncate">{source ? ' / ' : ''}{activeFolder.split('/').join(' / ')}</span>}
+              {!source && !activeFolder && <span>数据源筛选</span>}
+              <IconButton
+                aria-label="清除目录筛选"
+                className="shrink-0"
+                onClick={() => updateParam({ source_id: null, directory: null, directory_prefix: null, page: null })}
+              >
+                <X size={13} />
+              </IconButton>
+            </div>
+          )}
+          {organizeStatus && (
+            <Button size="sm" onClick={() => updateParam({ organize_status: null, page: null })} aria-label="清除整理状态筛选">
+              {ORGANIZE_STATUS_LABELS[organizeStatus]} <X size={13} />
+            </Button>
+          )}
+        </div>
+      )}
 
       {/* Category & Tag Filters */}
       <div className="flex flex-wrap items-center gap-1.5">
@@ -306,8 +358,9 @@ export function AssetsPage() {
                   <td className="py-2 pr-3 max-w-[260px]">
                     <Link to={`/assets/${asset.id}`} className="flex items-center gap-2 min-w-0">
                       <FileTypeIcon category={asset.category} extension={asset.extension} className="w-4 h-4 shrink-0" />
-                      <span className="truncate font-medium text-[13px] hover:text-[var(--accent)]">
-                        {asset.filename}
+                      <span className="min-w-0">
+                        <span className="block truncate font-medium text-[13px] hover:text-[var(--accent)]">{asset.filename}</span>
+                        {asset.summary && <span className="block truncate text-[11.5px] text-[var(--text-muted)]" title={asset.summary}>{asset.summary}</span>}
                       </span>
                     </Link>
                   </td>
@@ -317,7 +370,7 @@ export function AssetsPage() {
                   <td className="py-2 pr-3 hidden md:table-cell">
                     <div className="flex flex-wrap gap-1">
                       {asset.tags.map((t) => (
-                        <TagPill key={t.id} name={t.name} color={t.color} />
+                        <TagPill key={t.id} name={t.name} color={t.color} source={t.source} />
                       ))}
                     </div>
                   </td>
@@ -378,6 +431,12 @@ export function AssetsPage() {
               </div>
               <div className="p-2.5">
                 <div className="text-[12.5px] font-medium truncate">{asset.filename}</div>
+                {asset.summary && <div className="truncate text-[11.5px] text-[var(--text-muted)]" title={asset.summary}>{asset.summary}</div>}
+                {asset.tags.length > 0 && (
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {asset.tags.map((tag) => <TagPill key={tag.id} name={tag.name} color={tag.color} source={tag.source} />)}
+                  </div>
+                )}
                 <div className="text-[11px] text-[var(--text-muted)] mt-0.5 flex justify-between">
                   <span>{CATEGORY_LABELS[asset.category]}</span>
                   <span>{formatBytes(asset.size_bytes)}</span>

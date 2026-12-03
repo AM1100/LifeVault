@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import {
   Home,
@@ -18,15 +19,20 @@ import {
   Copy,
   ScanText,
   HardDrive,
+  Inbox,
 } from 'lucide-react'
 import { useTheme } from '@/hooks/useTheme'
 import { useAuth } from '@/hooks/useAuth'
 import { CommandMenu } from '@/components/layout/CommandMenu'
+import { FolderTree } from '@/components/layout/FolderTree'
+import { api } from '@/lib/api'
+import { PENDING_INBOX_PARAMS } from '@/lib/organize'
 import { IconButton } from '@/components/ui/Primitives'
 
 const NAV_ITEMS = [
   { to: '/', label: '概览', icon: Home, end: true },
   { to: '/search', label: '智能搜索', icon: Search, end: false },
+  { to: '/inbox', label: '智能收件箱', icon: Inbox, end: true },
   { to: '/assets', label: '资产库', icon: FolderOpen, end: false },
   { to: '/tags', label: '标签分类', icon: Tag, end: false },
   { to: '/duplicates', label: '重复文件', icon: Copy, end: false },
@@ -43,10 +49,16 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
+  const pendingInbox = useQuery({
+    queryKey: ['organize-inbox', PENDING_INBOX_PARAMS],
+    queryFn: () => api.organize.inbox(PENDING_INBOX_PARAMS),
+    refetchInterval: 5_000,
+  })
+  const pendingCount = pendingInbox.data?.total ?? 0
 
   useEffect(() => {
     setMobileOpen(false)
-  }, [location.pathname])
+  }, [location.pathname, location.search])
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -132,9 +144,10 @@ export function AppShell({ children }: { children: ReactNode }) {
             key={to}
             to={to}
             end={end}
+            aria-label={to === '/inbox' && pendingCount > 0 ? `${label}，${pendingCount} 项待审核` : label}
             title={collapsed ? label : undefined}
             className={({ isActive }) =>
-              `flex items-center gap-2.5 px-2.5 h-8 rounded-md text-[13px] transition-colors ${
+              `relative flex items-center gap-2.5 px-2.5 h-8 rounded-md text-[13px] transition-colors ${
                 isActive
                   ? 'bg-[var(--bg-surface-active)] text-[var(--text-primary)] font-medium'
                   : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
@@ -142,9 +155,15 @@ export function AppShell({ children }: { children: ReactNode }) {
             }
           >
             <Icon className="w-4 h-4 shrink-0" />
-            {!collapsed && <span className="truncate">{label}</span>}
+            {!collapsed && <span className="min-w-0 flex-1 truncate">{label}</span>}
+            {to === '/inbox' && pendingCount > 0 && (
+              <span aria-hidden="true" className={`rounded tabular-nums text-[var(--accent)] bg-[var(--accent-subtle)] ${collapsed ? 'absolute right-0 top-0 px-0.5 text-[9px]' : 'px-1.5 text-[10.5px]'}`}>
+                {collapsed && pendingCount > 99 ? '99+' : pendingCount}
+              </span>
+            )}
           </NavLink>
         ))}
+        {!collapsed && <FolderTree />}
       </nav>
 
       {/* Footer: Settings + Theme + User */}

@@ -1,0 +1,236 @@
+import json
+
+from sqlalchemy import func, select, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+from app.core.errors import ApiError
+from app.core.organize_paths import INBOX
+from app.database.engine import utcnow
+from app.models.tables import (
+    asset_contents,
+    asset_tags,
+    assets,
+    index_jobs,
+    organize_job_assets,
+    tags,
+)
+from app.repositories import jobs
+from app.repositories.assets import upload_source_id
+from app.repositories.settings import preferences
+from app.services.organize import (
+    managed_asset,
+    move_asset,
+    safe_parts,
+    suggestion_values,
+    verify_auto_destination,
+)
+
+
+def inbox_candidates(conn, guard):
+    return select(assets).where(
+        assets.c.source_id == upload_source_id(conn, guard.upload_root),
+        assets.c.directory == INBOX,
+    )
+
+
+def enqueue(conn, guard, ids):
+    settings = preferences(conn)
+    if not settings["ai_organize_enabled"]:
+        raise ApiError(409, "ORGANIZE_DISABLED", "AI organization is disabled.")
+    records = [managed_asset(conn, guard, asset_id) for asset_id in dict.fromkeys(ids)]
+    if not records:
+        raise ApiError(409, "ORGANIZE_NO_CANDIDATES", "The managed inbox has no files to analyze.")
+    job = jobs.queue(conn, records[0]["source_id"], "incremental", job_type="ai_organize")
+    conn.execute(
+        sqlite_insert(organize_job_assets).on_conflict_do_nothing(),
+        [{"job_id": job["id"], "asset_id": row["id"]} for row in records],
+    )
+    return job
+
+
+def queue_inbox(conn, guard, source_id, config):
+    if (
+        not config.agy_bridge_url
+        or not config.agy_bridge_token
+        or source_id != upload_source_id(conn, guard.upload_root)
+    ):
+        return
+    if not preferences(conn)["ai_organize_enabled"]:
+        return
+    ids = conn.scalars(
+        inbox_candidates(conn, guard)
+        .with_only_columns(assets.c.id)
+        .where(
+            assets.c.organize_status == "unorganized",
+        )
+    ).all()
+    if ids:
+        enqueue(conn, guard, ids)
+
+
+def analysis_context(conn, row, settings):
+    body = (
+        conn.scalar(select(asset_contents.c.raw_text).where(asset_contents.c.asset_id == row["id"]))
+        or ""
+    )
+    if len(body) > 4000:
+        body = body[:3000] + body[-1000:]
+    metadata = json.loads(row["metadata_json"])
+    info = {
+        key: metadata[key]
+        for key in ("width", "height", "page_count")
+        if isinstance(metadata.get(key), int)
+    }
+    date = (metadata.get("exif") or {}).get("datetime_original")
+    if isinstance(date, str):
+        info["capture_date"] = date[:40]
+    folders = conn.execute(
+        select(assets.c.directory, func.count())
+        .where(
+            assets.c.source_id == row["source_id"],
+            assets.c.directory != "",
+        )
+        .group_by(assets.c.directory)
+        .order_by(func.count().desc(), assets.c.directory)
+        .limit(80)
+    ).all()
+    existing_tags = conn.scalars(
+        select(tags.c.name)
+        .join(asset_tags)
+        .group_by(tags.c.id)
+        .order_by(func.count().desc(), tags.c.name)
+        .limit(50)
+    ).all()
+    return {
+        "filename": row["filename"][:255],
+        "extension": row["extension"][:24],
+        "mime_type": row["mime_type"][:120],
+        "size_bytes": row["size_bytes"],
+        "metadata": info,
+        "content_excerpt": body,
+        "content_empty": not body.strip(),
+        "allowed_top_folders": settings["managed_top_folders"],
+        "existing_folders": [{"path": path[:240], "count": amount} for path, amount in folders],
+        "existing_tags": [name[:24] for name in existing_tags],
+        "max_folder_depth": settings["ai_max_folder_depth"],
+    }
+
+
+def save_review(conn, row, decision):
+    conn.execute(
+        update(assets)
+        .where(assets.c.id == row["id"])
+        .values(
+            **suggestion_values(decision),
+            organize_status="pending_review",
+            organize_error=None,
+            updated_at=utcnow(),
+        )
+    )
+
+
+def process(runner, job_id, asset_id, check_cancel):
+    guard = runner.scanner.guard
+    with runner.db.read() as conn:
+        record = managed_asset(conn, guard, asset_id)
+        config = preferences(conn)
+        if not config["ai_organize_enabled"]:
+            raise ApiError(409, "ORGANIZE_DISABLED", "AI organization is disabled.")
+        context = analysis_context(conn, record, config)
+
+    initial = record["updated_at"], record["relative_path"]
+    try:
+        decision = runner.agy.analyze(config["agy_model"], context).model_dump()
+        check_cancel()
+        decision["has_content"] = not context["content_empty"]
+        path = safe_parts(decision["target_folder"])
+        try:
+            with runner.db.read() as conn:
+                current = preferences(conn)
+            if len(path) > current["ai_max_folder_depth"]:
+                raise ApiError(
+                    409, "ORGANIZE_REVIEW_REQUIRED", "The suggestion exceeds the folder depth."
+                )
+            verify_auto_destination(guard, path, decision, current)
+            move_asset(
+                runner.db,
+                guard,
+                asset_id,
+                action="auto_move",
+                options=decision,
+                expected=initial,
+                job_id=job_id,
+            )
+            return None
+        except ApiError as exc:
+            if exc.code != "ORGANIZE_REVIEW_REQUIRED":
+                raise
+        with runner.db.write() as conn:
+            runner.scanner.require_running(conn, job_id)
+            row = managed_asset(conn, guard, asset_id)
+            if (row["updated_at"], row["relative_path"]) == initial:
+                save_review(conn, row, decision)
+        return None
+    except ApiError as exc:
+        check_cancel()
+        with runner.db.write() as conn:
+            runner.scanner.require_running(conn, job_id)
+            conn.execute(
+                update(assets)
+                .where(
+                    assets.c.id == asset_id,
+                    assets.c.updated_at == initial[0],
+                    assets.c.relative_path == initial[1],
+                )
+                .values(organize_status="failed", organize_error=exc.message, updated_at=utcnow())
+            )
+        return exc.message
+
+
+def run_organize(runner, job, check_cancel):
+    job_id = job["id"]
+    with runner.db.write() as conn:
+        runner.scanner.require_running(conn, job_id)
+        ids = conn.scalars(
+            select(organize_job_assets.c.asset_id).where(organize_job_assets.c.job_id == job_id)
+        ).all()
+        conn.execute(
+            update(index_jobs)
+            .where(index_jobs.c.id == job_id)
+            .values(status="parsing", total_files=len(ids))
+        )
+    successes = failures = 0
+    last_error = None
+    for asset_id in ids:
+        check_cancel()
+        try:
+            reason = process(runner, job_id, asset_id, check_cancel)
+        except ApiError as exc:
+            reason = exc.message
+        if reason is None:
+            successes += 1
+        else:
+            failures += 1
+            last_error = reason
+        with runner.db.write() as conn:
+            runner.scanner.require_running(conn, job_id)
+            conn.execute(
+                update(index_jobs)
+                .where(index_jobs.c.id == job_id)
+                .values(
+                    processed_files=successes + failures,
+                    succeeded_files=successes,
+                    failed_files=failures,
+                )
+            )
+    with runner.db.write() as conn:
+        runner.scanner.require_running(conn, job_id)
+        conn.execute(
+            update(index_jobs)
+            .where(index_jobs.c.id == job_id)
+            .values(
+                status="failed" if failures and not successes else "completed",
+                error_message=last_error,
+                finished_at=utcnow(),
+            )
+        )

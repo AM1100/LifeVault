@@ -9,9 +9,15 @@ import type {
   DataSource,
   DataSourceListResponse,
   DuplicatesResponse,
+  FolderTreeResponse,
   HealthResponse,
   IndexJob,
   OcrOverviewResponse,
+  OrganizeAccept,
+  OrganizeHealth,
+  OrganizeLog,
+  OrganizeSettings,
+  OrganizeStatus,
   PaginatedResponse,
   SearchHistoryItem,
   SearchMode,
@@ -165,6 +171,30 @@ export const api = {
       request<Record<string, unknown>>(`/sources/${sourceId}/check`, { method: 'POST' }),
   },
 
+  folders: {
+    tree: () => request<FolderTreeResponse>('/folders/tree'),
+  },
+
+  organize: {
+    inbox: (params: { page?: number; page_size?: number; include_failed?: boolean } = {}) =>
+      request<PaginatedResponse<AssetSummary>>(`/organize/inbox${toQuery(params)}`),
+    analyze: (id: string) => request<IndexJob>(`/organize/assets/${id}/analyze`, { method: 'POST' }),
+    batchAnalyze: (asset_ids?: string[]) =>
+      request<IndexJob>('/organize/batch/analyze', {
+        method: 'POST',
+        body: asset_ids ? JSON.stringify({ asset_ids }) : undefined,
+      }),
+    accept: (id: string, payload?: OrganizeAccept) =>
+      request<AssetSummary>(`/organize/assets/${id}/accept`, {
+        method: 'POST',
+        body: payload ? JSON.stringify(payload) : undefined,
+      }),
+    ignore: (id: string) => request<AssetSummary>(`/organize/assets/${id}/ignore`, { method: 'POST' }),
+    undo: (id: string) => request<AssetSummary>(`/organize/assets/${id}/undo`, { method: 'POST' }),
+    logs: (id: string) => request<{ items: OrganizeLog[] }>(`/organize/assets/${id}/logs`),
+    health: () => request<OrganizeHealth>('/organize/health'),
+  },
+
   assets: {
     list: (params: {
       page?: number
@@ -172,6 +202,9 @@ export const api = {
       category?: AssetCategory | ''
       file_type?: string
       source_id?: string
+      directory?: string
+      directory_prefix?: string
+      organize_status?: OrganizeStatus
       tag_ids?: string
       sort_by?: 'name' | 'modified_at' | 'size_bytes' | 'created_at'
       sort_order?: 'asc' | 'desc'
@@ -304,7 +337,7 @@ export const api = {
 
   settings: {
     get: () => request<SettingsResponse>('/settings'),
-    update: (payload: Partial<Pick<SettingsResponse, 'theme' | 'default_view_mode' | 'exclude_patterns_global'>>) =>
+    update: (payload: Partial<OrganizeSettings & Pick<SettingsResponse, 'theme' | 'default_view_mode' | 'exclude_patterns_global'>>) =>
       request<SettingsResponse>('/settings', {
         method: 'PATCH',
         body: JSON.stringify(payload),

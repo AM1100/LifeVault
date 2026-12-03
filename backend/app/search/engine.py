@@ -36,6 +36,7 @@ def keyword_rows(conn, base, query, tokens, page, size):
                 for field in (
                     assets.c.filename,
                     assets.c.relative_path,
+                    assets.c.summary,
                     raw,
                 )
             )
@@ -189,6 +190,7 @@ def result(
         "filename": row["filename"],
         "path": row["relative_path"],
         "content": body,
+        "summary": row["summary"] or "",
         "tags": " ".join(tag["name"] for tag in asset["tags"]),
     }
     matched = [field for field, value in fields.items() if pattern and pattern.search(value)]

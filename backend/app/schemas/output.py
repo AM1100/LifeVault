@@ -1,8 +1,16 @@
 from typing import Literal
 
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, Field, JsonValue
 
-from app.schemas.input import Category, JobMode, JobStatus, JobType, SearchMode, SourceStatus
+from app.schemas.input import (
+    Category,
+    JobMode,
+    JobStatus,
+    JobType,
+    OrganizeStatus,
+    SearchMode,
+    SourceStatus,
+)
 
 ExtractionStatus = Literal["ok", "no_text_extracted", "failed"]
 
@@ -69,9 +77,13 @@ class TagSummary(BaseModel):
     id: str
     name: str
     color: str
+    source: Literal["manual", "ai"] = "manual"
 
 
-class Tag(TagSummary):
+class Tag(BaseModel):
+    id: str
+    name: str
+    color: str
     asset_count: int
     created_at: str
 
@@ -97,6 +109,16 @@ class AssetSummary(BaseModel):
     has_thumbnail: bool
     tags: list[TagSummary]
     deletable: bool = False
+    summary: str | None = None
+    summary_source: Literal["none", "ai", "manual"] = "none"
+    organize_status: OrganizeStatus = "unorganized"
+    suggested_folder: str | None = None
+    suggested_tags: list[str] = Field(default_factory=list)
+    suggested_summary: str | None = None
+    organize_confidence: float | None = None
+    organize_reason: str | None = None
+    organize_error: str | None = None
+    organized_at: str | None = None
 
 
 class UploadedFile(BaseModel):
@@ -158,7 +180,7 @@ class SearchHit(BaseModel):
     asset: AssetSummary
     score: float
     snippet: str
-    matched_fields: list[Literal["filename", "path", "content", "tags"]]
+    matched_fields: list[Literal["filename", "path", "content", "summary", "tags"]]
     matched_page: int | None
     explanation: SearchExplanation
 
@@ -209,6 +231,13 @@ class Settings(BaseModel):
     default_view_mode: Literal["list", "grid"]
     exclude_patterns_global: list[str]
     search_history_enabled: bool
+    ai_organize_enabled: bool
+    ai_auto_archive_enabled: bool
+    ai_confidence_threshold: float
+    ai_allow_new_subfolders: bool
+    ai_max_folder_depth: int
+    managed_top_folders: list[str]
+    agy_model: str
     allowed_roots: list[str]
     max_file_size_mb: int
     index_max_workers: int

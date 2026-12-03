@@ -171,6 +171,7 @@ def test_real_ocr_for_png_and_image_only_pdf(vault):
 
 def test_ocr_large_image_auto_downscale_and_bomb_guard():
     import pytest
+
     from app.extractors.ocr import MAX_OCR_EDGE, prepare_ocr_image
 
     large_phone_photo = Image.new("RGB", (3072, 4096), "white")

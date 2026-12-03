@@ -1,6 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -120,10 +119,10 @@ def test_multiple_uploads_are_auto_registered_indexed_and_searchable(upload_vaul
     response = upload(upload_vault, ("笔记.md", content), ("other.txt", other))
     assert response.status_code == 201, response.text
     receipt = response.json()
-    month = datetime.now(UTC).strftime("%Y-%m")
+    folder = "_inbox"
     assert receipt["uploaded"] == [
-        {"filename": "笔记.md", "relative_path": f"{month}/笔记.md", "size_bytes": len(content)},
-        {"filename": "other.txt", "relative_path": f"{month}/other.txt", "size_bytes": len(other)},
+        {"filename": "笔记.md", "relative_path": f"{folder}/笔记.md", "size_bytes": len(content)},
+        {"filename": "other.txt", "relative_path": f"{folder}/other.txt", "size_bytes": len(other)},
     ]
     job = upload_vault.wait(receipt["job_id"])
     assert (job["status"], job["mode"], job["source_id"]) == (

@@ -2,7 +2,7 @@ export type AssetCategory = 'documents' | 'images' | 'notes' | 'code' | 'other'
 export type IndexStatus = 'pending' | 'indexed' | 'failed'
 export type ExtractionStatus = 'ok' | 'no_text_extracted' | 'unsupported' | 'failed'
 export type JobStatus = 'pending' | 'scanning' | 'parsing' | 'paused' | 'completed' | 'failed' | 'cancelled'
-export type JobType = 'scan' | 'dedup' | 'ocr' | 'embed_text' | 'embed_image' | 'reindex'
+export type JobType = 'scan' | 'dedup' | 'ocr' | 'embed_text' | 'embed_image' | 'reindex' | 'ai_organize'
 export type SourceStatus = 'healthy' | 'unmounted' | 'inaccessible' | 'permission_denied' | 'scanning' | 'error'
 export type SearchMode = 'hybrid' | 'keyword' | 'semantic'
 export type OcrStatus = 'none' | 'pending' | 'running' | 'completed' | 'failed' | 'cancelled'
@@ -25,6 +25,57 @@ export interface Tag {
   created_at?: string
 }
 
+export interface TagItem extends Tag {
+  source: 'ai' | 'manual'
+}
+
+export type OrganizeStatus = 'unorganized' | 'pending_review' | 'auto_organized' | 'manual_organized' | 'ignored' | 'failed'
+
+export interface FolderTreeNode {
+  path: string
+  name: string
+  count: number
+  children: FolderTreeNode[]
+}
+
+export interface FolderTreeSource extends FolderTreeNode {
+  source_id: string
+  source_name: string
+  root_path: string
+  managed: boolean
+}
+
+export interface FolderTreeResponse {
+  items: FolderTreeSource[]
+}
+
+export interface OrganizeLog {
+  id: string
+  asset_id: string
+  action: 'auto_move' | 'manual_move' | 'accept_review' | 'undo' | 'ignore'
+  from_path: string
+  to_path: string
+  operator: string
+  confidence: number | null
+  reason: string | null
+  created_at: string
+}
+
+export interface OrganizeHealth {
+  configured: boolean
+  reachable: boolean
+  ok: boolean
+  agy_version: string | null
+  default_model: string | null
+  error?: string
+}
+
+export interface OrganizeAccept {
+  target_folder?: string
+  tags?: string[]
+  summary?: string
+}
+
 export interface AssetSummary {
   id: string
   source_id: string
@@ -41,7 +92,17 @@ export interface AssetSummary {
   extraction_status: ExtractionStatus
   has_thumbnail: boolean
   deletable?: boolean
-  tags: Tag[]
+  tags: TagItem[]
+  summary: string | null
+  summary_source: 'none' | 'ai' | 'manual'
+  organize_status: OrganizeStatus
+  suggested_folder: string | null
+  suggested_tags: string[]
+  suggested_summary: string | null
+  organize_confidence: number | null
+  organize_reason: string | null
+  organize_error: string | null
+  organized_at: string | null
 }
 
 export interface AssetDetail extends AssetSummary {
@@ -215,7 +276,17 @@ export interface StatsResponse {
   recent_jobs: IndexJob[]
 }
 
-export interface SettingsResponse {
+export interface OrganizeSettings {
+  ai_organize_enabled: boolean
+  ai_auto_archive_enabled: boolean
+  ai_confidence_threshold: number
+  ai_allow_new_subfolders: boolean
+  ai_max_folder_depth: number
+  managed_top_folders: string[]
+  agy_model: string
+}
+
+export interface SettingsResponse extends OrganizeSettings {
   theme: ThemeMode
   default_view_mode: 'list' | 'grid'
   exclude_patterns_global: string[]

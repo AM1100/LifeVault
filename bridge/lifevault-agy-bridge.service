@@ -1,0 +1,26 @@
+[Unit]
+Description=LifeVault AGY document analysis bridge
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lifevault-agy
+Group=lifevault-agy
+StateDirectory=lifevault-agy-bridge
+Environment=HOME=/var/lib/lifevault-agy-bridge
+EnvironmentFile=/etc/lifevault/agy-bridge.env
+WorkingDirectory=/var/lib/lifevault-agy-bridge
+ExecStart=/usr/bin/python3 /usr/local/lib/lifevault/lifevault_agy_bridge.py
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

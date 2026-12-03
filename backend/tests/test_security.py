@@ -16,7 +16,7 @@ def test_health_and_authentication(config):
         create_app(replace(config, cookie_secure=True)), base_url="https://testserver"
     ) as client:
         health = client.get(f"{API}/health")
-        assert health.json() == {"status": "ok", "version": "0.2.1", "db": "ok", "fts5": True}
+        assert health.json() == {"status": "ok", "version": "0.2.2", "db": "ok", "fts5": True}
         assert health.headers["x-content-type-options"] == "nosniff"
         assert health.headers["x-frame-options"] == "SAMEORIGIN"
         assert health.headers["referrer-policy"] == "strict-origin-when-cross-origin"

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { FolderPlus, Play, Trash2, Sun, Moon, Shield, KeyRound, DatabaseBackup, Cpu, CheckCircle2, RotateCcw } from 'lucide-react'
 import { api } from '@/lib/api'
 import { formatBytes, formatDateTime } from '@/lib/format'
+import { OrganizeSettingsPanel } from '@/components/ui/OrganizeSettingsPanel'
 import { useTheme } from '@/hooks/useTheme'
 import { useToast } from '@/hooks/useToast'
 import {
@@ -399,6 +400,12 @@ export function SettingsPage() {
           </div>
         )}
       </section>
+
+      {settingsQuery.isPending && <LoadingState label="正在加载智能整理设置…" />}
+      {settingsQuery.isError && (
+        <ErrorState title="无法加载智能整理设置" message={settingsQuery.error.message} onRetry={() => void settingsQuery.refetch()} />
+      )}
+      {settingsQuery.data && <OrganizeSettingsPanel settings={settingsQuery.data} />}
 
       {/* System Runtime Info */}
       {settingsQuery.data && (

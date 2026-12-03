@@ -3,12 +3,26 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.core.errors import ApiError, missing
 from app.database.engine import new_id, timestamp, utcnow
-from app.models.tables import asset_contents, data_sources, index_jobs, ocr_job_assets
+from app.models.tables import (
+    asset_contents,
+    data_sources,
+    index_jobs,
+    ocr_job_assets,
+    organize_job_assets,
+)
 
 RUNNING = ("scanning", "parsing")
 ACTIVE = ("pending", *RUNNING)
 CANCELLABLE = (*ACTIVE, "paused")
-PRIORITY = {"scan": 0, "reindex": 0, "dedup": 1, "ocr": 2, "embed_text": 3, "embed_image": 4}
+PRIORITY = {
+    "scan": 0,
+    "reindex": 0,
+    "dedup": 1,
+    "ocr": 2,
+    "embed_text": 3,
+    "embed_image": 4,
+    "ai_organize": 4,
+}
 PENDING_VALUES = {
     "status": "pending",
     "started_at": None,
@@ -104,15 +118,14 @@ def queue(conn, source_id: str, mode: str, *, job_type: str = "scan") -> dict:
     return payload(row(conn, job_id))
 
 
-def transfer_ocr_targets(conn, current_id: str, next_id: str) -> None:
-    if current_id != next_id:
+def transfer_targets(conn, current_id: str, next_id: str, job_type: str) -> None:
+    table = {"ocr": ocr_job_assets, "ai_organize": organize_job_assets}.get(job_type)
+    if table is not None and current_id != next_id:
         conn.execute(
-            sqlite_insert(ocr_job_assets)
+            sqlite_insert(table)
             .from_select(
                 ["job_id", "asset_id"],
-                select(literal(next_id), ocr_job_assets.c.asset_id).where(
-                    ocr_job_assets.c.job_id == current_id
-                ),
+                select(literal(next_id), table.c.asset_id).where(table.c.job_id == current_id),
             )
             .on_conflict_do_nothing()
         )
@@ -138,8 +151,7 @@ def requeue_running(conn, source_id: str | None = None) -> None:
         target = update(index_jobs).where(index_jobs.c.id == current["id"])
         if existing := pending(conn, current["source_id"], current["job_type"]):
             upgrade_mode(conn, existing, current["mode"])
-            if current["job_type"] == "ocr":
-                transfer_ocr_targets(conn, current["id"], existing["id"])
+            transfer_targets(conn, current["id"], existing["id"], current["job_type"])
             conn.execute(
                 target.values(
                     status="cancelled",

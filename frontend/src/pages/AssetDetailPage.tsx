@@ -6,6 +6,7 @@ import remarkGfm from 'remark-gfm'
 import { ArrowLeft, Download, Plus, FileWarning, ExternalLink, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { CATEGORY_LABELS, formatBytes, formatDateTime } from '@/lib/format'
+import { AssetOrganizePanel } from '@/components/ui/AssetOrganizePanel'
 import { useToast } from '@/hooks/useToast'
 import {
   Badge,
@@ -63,6 +64,8 @@ export function AssetDetailPage() {
       void queryClient.invalidateQueries({ queryKey: ['assets'] })
       void queryClient.invalidateQueries({ queryKey: ['stats'] })
       void queryClient.invalidateQueries({ queryKey: ['tags'] })
+      void queryClient.invalidateQueries({ queryKey: ['folders-tree'] })
+      void queryClient.invalidateQueries({ queryKey: ['organize-inbox'] })
       navigate('/assets', { replace: true })
     },
     onError: (err) => toast(err instanceof Error ? err.message : '删除失败', 'error'),
@@ -232,6 +235,8 @@ export function AssetDetailPage() {
             <MetaRow label="SHA-256" value={`${asset.sha256.slice(0, 16)}…`} mono />
           </div>
 
+          <AssetOrganizePanel key={asset.id} asset={asset} />
+
           {/* Tags Box */}
           <div
             className="rounded-lg border p-4 space-y-3"
@@ -253,6 +258,7 @@ export function AssetDetailPage() {
                     key={t.id}
                     name={t.name}
                     color={t.color}
+                    source={t.source}
                     onRemove={() => handleRemoveTag(t.id)}
                   />
                 ))

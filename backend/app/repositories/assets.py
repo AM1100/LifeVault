@@ -8,6 +8,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from app.core.errors import missing
 from app.database.engine import timestamp
 from app.models.tables import asset_contents, asset_tags, assets, data_sources, tags
+from app.search.tokenizer import segment
 from app.search.vectors import invalidate
 
 
@@ -79,12 +80,22 @@ def summary(row, assigned: list[dict], deletable: bool) -> dict:
                 "sha256",
                 "index_status",
                 "extraction_status",
+                "summary",
+                "summary_source",
+                "organize_status",
+                "suggested_folder",
+                "suggested_summary",
+                "organize_confidence",
+                "organize_reason",
+                "organize_error",
             )
         },
         "modified_at": timestamp(row["modified_at"]),
         "has_thumbnail": row["thumbnail_path"] is not None,
         "tags": assigned,
         "deletable": deletable,
+        "suggested_tags": json.loads(row["suggested_tags_json"]),
+        "organized_at": timestamp(row["organized_at"]),
     }
 
 
@@ -97,12 +108,15 @@ def summaries(conn, rows, upload_root: Path | None = None) -> list[dict]:
                 tags.c.id,
                 tags.c.name,
                 tags.c.color,
+                asset_tags.c.source,
             )
             .join(tags)
             .where(asset_tags.c.asset_id.in_([row["id"] for row in rows]))
         )
-        for asset_id, tag_id, name, color in conn.execute(query.order_by(tags.c.name, tags.c.id)):
-            grouped[asset_id].append({"id": tag_id, "name": name, "color": color})
+        for asset_id, tag_id, name, color, source in conn.execute(
+            query.order_by(tags.c.name, tags.c.id)
+        ):
+            grouped[asset_id].append({"id": tag_id, "name": name, "color": color, "source": source})
     writable_source = upload_source_id(conn, upload_root) if rows else None
     return [summary(row, grouped[row["id"]], row["source_id"] == writable_source) for row in rows]
 
@@ -165,6 +179,12 @@ def put_indexed_asset(conn, previous, values: dict, extraction, segmented: dict)
 
 
 def sync_fts(conn, asset_id: str, segmented: dict, *, replace: bool = True) -> None:
+    description = conn.scalar(select(assets.c.summary).where(assets.c.id == asset_id))
+    if description:
+        segmented = {
+            **segmented,
+            "content_seg": f"{segmented['content_seg']} {segment(description)}",
+        }
     if replace:
         conn.execute(text("DELETE FROM assets_fts WHERE asset_id = :id"), {"id": asset_id})
     conn.execute(

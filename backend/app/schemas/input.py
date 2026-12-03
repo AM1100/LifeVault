@@ -1,16 +1,34 @@
 from datetime import UTC, date, datetime, time
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+)
+
+from app.core.organize_paths import top_folder_names
 
 Category = Literal["documents", "images", "notes", "code", "other"]
 JobStatus = Literal["pending", "scanning", "parsing", "paused", "completed", "failed", "cancelled"]
-JobType = Literal["scan", "dedup", "ocr", "embed_text", "embed_image", "reindex"]
+JobType = Literal["scan", "dedup", "ocr", "embed_text", "embed_image", "reindex", "ai_organize"]
 SourceStatus = Literal[
     "healthy", "unmounted", "inaccessible", "permission_denied", "scanning", "error"
 ]
 JobMode = Literal["incremental", "full"]
 SearchMode = Literal["hybrid", "keyword", "semantic"]
+OrganizeStatus = Literal[
+    "unorganized", "pending_review", "auto_organized", "manual_organized", "ignored", "failed"
+]
+ModelName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$")]
+FolderNames = Annotated[
+    list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]],
+    Field(min_length=1, max_length=30),
+    AfterValidator(top_folder_names),
+]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 Password = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 Pattern = Annotated[str, StringConstraints(min_length=1, max_length=256)]
@@ -92,6 +110,13 @@ class PreferencesPatch(Patch):
     default_view_mode: Literal["list", "grid"] | None = None
     exclude_patterns_global: Patterns | None = None
     search_history_enabled: bool | None = None
+    ai_organize_enabled: bool | None = None
+    ai_auto_archive_enabled: bool | None = None
+    ai_confidence_threshold: Annotated[float, Field(ge=0, le=1)] | None = None
+    ai_allow_new_subfolders: bool | None = None
+    ai_max_folder_depth: Annotated[int, Field(ge=1, le=3)] | None = None
+    managed_top_folders: FolderNames | None = None
+    agy_model: ModelName | None = None
 
 
 def parse_date(value: str, end: bool) -> datetime:

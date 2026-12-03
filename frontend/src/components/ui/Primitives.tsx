@@ -123,12 +123,14 @@ export function TagPill({
   onClick,
   onRemove,
   active,
+  source,
 }: {
   name: string
   color: string
   onClick?: () => void
   onRemove?: () => void
   active?: boolean
+  source?: 'ai' | 'manual'
 }) {
   return (
     <span
@@ -142,6 +144,7 @@ export function TagPill({
     >
       <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: color }} />
       <span>{name}</span>
+      {source === 'ai' && <span className="text-[9px] font-medium text-[var(--text-muted)]" title="AI 标签">AI</span>}
       {onRemove && (
         <button
           type="button"

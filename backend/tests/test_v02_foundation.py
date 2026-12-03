@@ -42,7 +42,7 @@ def test_real_v01_to_v02_upgrade_preserves_fts_and_matches_models(tmp_path):
     with db.read() as conn:
         cfg.attributes["connection"] = conn
         command.check(cfg)
-        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0003"
+        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0004"
         assert conn.exec_driver_sql(
             "SELECT status,require_sentinel,last_error FROM data_sources"
         ).one() == ("healthy", 0, None)

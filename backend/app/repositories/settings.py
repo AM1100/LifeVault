@@ -11,6 +11,13 @@ DEFAULTS = {
     "default_view_mode": "list",
     "exclude_patterns_global": [],
     "search_history_enabled": True,
+    "ai_organize_enabled": True,
+    "ai_auto_archive_enabled": True,
+    "ai_confidence_threshold": 0.80,
+    "ai_allow_new_subfolders": True,
+    "ai_max_folder_depth": 2,
+    "managed_top_folders": ["Documents", "Study", "Code", "Notes", "Photos", "Archive"],
+    "agy_model": "gemini-4-hydrogen-medium",
 }
 
 

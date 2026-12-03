@@ -95,7 +95,7 @@ export function UploadDialog({ open, onClose }: UploadDialogProps) {
 
         <div>
           <label className="block text-[12px] text-[var(--text-secondary)] mb-1">
-            目标子目录（可选，默认按当前年月如 2026-12 归档）
+            目标子目录（可选，默认存入 _inbox）
           </label>
           <Input
             value={subdir}

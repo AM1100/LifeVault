@@ -12,7 +12,7 @@ from starlette.datastructures import UploadFile
 from app.core.errors import ApiError
 from app.core.multipart import upload_too_large
 from app.core.path_guard import PathGuard, excluded, open_directory_at, sensitive
-from app.database.engine import Database, new_id, utcnow
+from app.database.engine import Database, new_id
 from app.repositories import jobs, sources
 from app.schemas.output import UploadedFile, UploadResponse
 
@@ -24,7 +24,7 @@ MAX_NAME_BYTES = 255
 
 def upload_subdir(value: str | None) -> str:
     if value is None:
-        return utcnow().strftime("%Y-%m")
+        return "_inbox"
     if not SUBDIR.fullmatch(value) or sensitive(Path(value)):
         raise ApiError(
             400,

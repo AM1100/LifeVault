@@ -13,9 +13,11 @@ from app.api.v1 import (
     auth,
     backups,
     duplicates,
+    folders,
     jobs,
     models,
     ocr,
+    organize,
     search,
     settings,
     sources,
@@ -178,9 +180,11 @@ def create_app(config: Config | None = None) -> FastAPI:
         settings,
         storage,
         duplicates,
+        folders,
         backups,
         models,
         ocr,
+        organize,
     ):
         app.include_router(module.router, prefix=PREFIX)
 

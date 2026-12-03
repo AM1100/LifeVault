@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '@/hooks/useTheme'
@@ -16,6 +17,8 @@ import { SettingsPage } from '@/pages/SettingsPage'
 import { StoragePage } from '@/pages/StoragePage'
 import { DuplicatesPage } from '@/pages/DuplicatesPage'
 import { OcrPage } from '@/pages/OcrPage'
+
+const InboxPage = lazy(() => import('@/pages/InboxPage').then(({ InboxPage }) => ({ default: InboxPage })))
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -47,6 +50,11 @@ function ProtectedRoutes() {
       <Routes>
         <Route path="/" element={<HomePage />} />
         <Route path="/search" element={<SearchPage />} />
+        <Route path="/inbox" element={
+          <Suspense fallback={<LoadingState label="正在打开智能收件箱…" />}>
+            <InboxPage />
+          </Suspense>
+        } />
         <Route path="/assets" element={<AssetsPage />} />
         <Route path="/assets/:assetId" element={<AssetDetailPage />} />
         <Route path="/tags" element={<TagsPage />} />

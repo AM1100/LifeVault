@@ -64,6 +64,7 @@ export const JOB_TYPE_LABELS: Record<string, string> = {
   embed_text: '文本向量',
   embed_image: '图片向量',
   reindex: '索引重建',
+  ai_organize: 'AI 智能整理',
 }
 
 export const SOURCE_STATUS_LABELS: Record<string, string> = {

@@ -1,6 +1,6 @@
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Query, Request, Response
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
@@ -16,7 +16,7 @@ from app.repositories.assets import (
     paginate,
     summaries,
 )
-from app.schemas.input import AssetTags, BatchDelete, BatchTags, Category
+from app.schemas.input import AssetTags, BatchDelete, BatchTags, Category, OrganizeStatus
 from app.schemas.output import (
     AssetContent,
     AssetDetail,
@@ -42,6 +42,9 @@ def list_assets(
     file_type: FileType = None,
     source_id: SourceID = None,
     tag_ids: TagIDs = "",
+    directory: Annotated[str | None, Query(max_length=4096)] = None,
+    directory_prefix: Annotated[str | None, Query(max_length=4096)] = None,
+    organize_status: OrganizeStatus | None = None,
     sort_by: Literal["name", "modified_at", "size_bytes", "created_at"] = "modified_at",
     sort_order: Literal["asc", "desc"] = "desc",
 ):
@@ -54,6 +57,16 @@ def list_assets(
             assets.c.id,
         )
     )
+    if directory is not None:
+        query = query.where(assets.c.directory == directory)
+    if directory_prefix:
+        clean = directory_prefix.rstrip("/")
+        query = query.where(
+            (assets.c.directory == clean)
+            | assets.c.directory.startswith(clean + "/", autoescape=True)
+        )
+    if organize_status is not None:
+        query = query.where(assets.c.organize_status == organize_status)
     state = runtime(request)
     with state.db.read() as conn:
         rows, total = paginate(query, conn, page, page_size)

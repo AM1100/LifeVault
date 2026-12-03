@@ -9,7 +9,7 @@ from app.core.errors import ApiError
 from app.database.engine import utcnow
 from app.models.tables import data_sources
 from app.repositories import jobs, sources
-from app.repositories.assets import clear_source_search_index, remove_assets
+from app.repositories.assets import clear_source_search_index, remove_assets, upload_source_id
 from app.schemas.input import ScanRequest, SourceCreate, SourcePatch
 from app.schemas.output import DataSource, IndexJob, SourceCheck, SourceList
 
@@ -97,6 +97,14 @@ def delete_source(source_id: str, request: Request):
 def scan(source_id: str, body: ScanRequest, request: Request):
     state = runtime(request)
     with state.db.write() as conn:
+        if body.job_type == "ai_organize":
+            if source_id != upload_source_id(conn, state.guard.upload_root):
+                raise ApiError(
+                    403, "READ_ONLY_SOURCE", "Only assets in managed storage can be organized."
+                )
+            raise ApiError(
+                400, "ORGANIZE_TARGET_REQUIRED", "Use the organize endpoints to select files."
+            )
         sources.require_enabled(sources.row(conn, source_id))
         job = jobs.queue(conn, source_id, body.mode, job_type=body.job_type)
     state.runner.notify()

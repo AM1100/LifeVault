@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import {
   Search,
   Home,
+  Inbox,
   FolderOpen,
   Tag as TagIcon,
   Activity,
@@ -61,6 +62,7 @@ export function CommandMenu({ open, onClose }: CommandMenuProps) {
   const quickActions: NavAction[] = [
     { id: 'home', label: '前往首页概览', hint: 'Home', icon: <Home className="w-3.5 h-3.5" />, run: () => navigate('/') },
     { id: 'search', label: '打开全文搜索', hint: 'Search', icon: <Search className="w-3.5 h-3.5" />, run: () => navigate('/search') },
+    { id: 'inbox', label: '打开智能收件箱', hint: 'Inbox', icon: <Inbox className="w-3.5 h-3.5" />, run: () => navigate('/inbox') },
     { id: 'assets', label: '浏览全部资产', hint: 'Assets', icon: <FolderOpen className="w-3.5 h-3.5" />, run: () => navigate('/assets') },
     { id: 'tags', label: '管理标签与分类', hint: 'Tags', icon: <TagIcon className="w-3.5 h-3.5" />, run: () => navigate('/tags') },
     { id: 'jobs', label: '查看索引任务', hint: 'Jobs', icon: <Activity className="w-3.5 h-3.5" />, run: () => navigate('/jobs') },
