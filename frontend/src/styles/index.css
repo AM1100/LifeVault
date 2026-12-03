@@ -32,6 +32,12 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  @media (min-width: 1024px) {
+    html {
+      zoom: 1.1;
+    }
+  }
+
   :focus-visible {
     outline: 1.5px solid var(--border-focus);
     outline-offset: 1px;

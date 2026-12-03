@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from 'react'
+import { useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
 import {
   FileText,
   FileCode2,
@@ -296,6 +296,59 @@ export function Dialog({
         </div>
         {children}
       </div>
+    </div>
+  )
+}
+
+export function AssetPreviewThumb({
+  asset,
+  thumbnailUrl,
+  size = 'md',
+}: {
+  asset: {
+    id: string
+    filename: string
+    category: AssetCategory
+    extension: string
+    has_thumbnail?: boolean
+  }
+  thumbnailUrl: string
+  size?: 'sm' | 'md'
+}) {
+  const [imgFailed, setImgFailed] = useState(false)
+  const dims = size === 'sm' ? 'w-10 h-10' : 'w-12 h-12'
+  const showImage = Boolean(asset.has_thumbnail) && asset.category === 'images' && !imgFailed
+  const extLabel = asset.extension.replace(/^\./, '').slice(0, 4).toUpperCase() || 'FILE'
+
+  if (showImage) {
+    return (
+      <div
+        className={`${dims} rounded-md overflow-hidden border shrink-0 bg-[var(--bg-sidebar)]`}
+        style={{ borderColor: 'var(--border-subtle)' }}
+      >
+        <img
+          src={thumbnailUrl}
+          alt={asset.filename}
+          loading="lazy"
+          onError={() => setImgFailed(true)}
+          className="w-full h-full object-cover"
+        />
+      </div>
+    )
+  }
+
+  return (
+    <div
+      className={`${dims} rounded-md border shrink-0 flex flex-col items-center justify-center gap-0.5 select-none`}
+      style={{
+        background: 'var(--bg-sidebar)',
+        borderColor: 'var(--border-subtle)',
+      }}
+    >
+      <FileTypeIcon category={asset.category} extension={asset.extension} className="w-4 h-4" />
+      <span className="text-[9px] font-mono font-medium leading-none tracking-tight text-[var(--text-muted)]">
+        {extLabel}
+      </span>
     </div>
   )
 }

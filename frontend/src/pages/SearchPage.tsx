@@ -10,11 +10,11 @@ import {
 } from '@/lib/format'
 import type { AssetCategory, SearchMode } from '@/types/api'
 import {
+  AssetPreviewThumb,
   Badge,
   Button,
   EmptyState,
   ErrorState,
-  FileTypeIcon,
   LoadingState,
   TagPill,
 } from '@/components/ui/Primitives'
@@ -220,56 +220,65 @@ export function SearchPage() {
                 <Link
                   key={hit.asset.id}
                   to={`/assets/${hit.asset.id}${hit.matched_page ? `?page=${hit.matched_page}` : ''}`}
-                  className="block px-4 py-3 hover:bg-[var(--bg-surface-hover)] transition-colors"
+                  className="flex items-start gap-3 px-4 py-3 hover:bg-[var(--bg-surface-hover)] transition-colors"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <FileTypeIcon category={hit.asset.category} extension={hit.asset.extension} />
-                      <span className="text-[13.5px] font-medium truncate text-[var(--text-primary)]">
-                        {hit.asset.filename}
+                  <AssetPreviewThumb
+                    asset={hit.asset}
+                    thumbnailUrl={api.assets.thumbnailUrl(hit.asset.id)}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-[13.5px] font-medium truncate text-[var(--text-primary)]">
+                          {hit.asset.filename}
+                        </span>
+                        <Badge>{CATEGORY_LABELS[hit.asset.category]}</Badge>
+                        {hit.explanation && (
+                          <Badge tone={hit.explanation.match_type === 'hybrid' ? 'accent' : 'neutral'}>
+                            {hit.explanation.match_type === 'hybrid'
+                              ? '混合命中'
+                              : hit.explanation.match_type === 'semantic'
+                                ? '语义匹配'
+                                : '关键词'}
+                          </Badge>
+                        )}
+                        {hit.matched_page && <Badge tone="accent">第 {hit.matched_page} 页</Badge>}
+                      </div>
+                      <span className="text-[11.5px] text-[var(--text-muted)] shrink-0">
+                        {formatCompactDate(hit.asset.modified_at)}
                       </span>
-                      <Badge>{CATEGORY_LABELS[hit.asset.category]}</Badge>
-                      {hit.explanation && (
-                        <Badge tone={hit.explanation.match_type === 'hybrid' ? 'accent' : 'neutral'}>
-                          {hit.explanation.match_type === 'hybrid'
-                            ? '混合命中'
-                            : hit.explanation.match_type === 'semantic'
-                              ? '语义匹配'
-                              : '关键词'}
-                        </Badge>
-                      )}
-                      {hit.matched_page && <Badge tone="accent">第 {hit.matched_page} 页</Badge>}
                     </div>
-                    <span className="text-[11.5px] text-[var(--text-muted)] shrink-0">
-                      {formatCompactDate(hit.asset.modified_at)}
-                    </span>
-                  </div>
 
-                  <div className="text-[11.5px] text-[var(--text-muted)] mt-0.5 truncate font-mono">
-                    {hit.asset.relative_path}
-                  </div>
-
-                  {snippetParts.length > 0 && (
-                    <p className="mt-1.5 text-[12.5px] text-[var(--text-secondary)] leading-relaxed line-clamp-2">
-                      {snippetParts.map((part, idx) =>
-                        part.highlighted ? (
-                          <mark key={idx} className="lv-mark">
-                            {part.text}
-                          </mark>
-                        ) : (
-                          <span key={idx}>{part.text}</span>
-                        ),
-                      )}
-                    </p>
-                  )}
-
-                  {hit.asset.tags.length > 0 && (
-                    <div className="mt-2 flex flex-wrap gap-1">
-                      {hit.asset.tags.map((t) => (
-                        <TagPill key={t.id} name={t.name} color={t.color} />
-                      ))}
+                    <div className="text-[11.5px] text-[var(--text-muted)] mt-0.5 truncate font-mono">
+                      {hit.asset.relative_path}
                     </div>
-                  )}
+
+                    {snippetParts.length > 0 ? (
+                      <p className="mt-1.5 text-[12.5px] text-[var(--text-secondary)] leading-relaxed line-clamp-2">
+                        {snippetParts.map((part, idx) =>
+                          part.highlighted ? (
+                            <mark key={idx} className="lv-mark">
+                              {part.text}
+                            </mark>
+                          ) : (
+                            <span key={idx}>{part.text}</span>
+                          ),
+                        )}
+                      </p>
+                    ) : hit.asset.summary ? (
+                      <p className="mt-1.5 text-[12.5px] text-[var(--text-secondary)] leading-relaxed line-clamp-2">
+                        {hit.asset.summary}
+                      </p>
+                    ) : null}
+
+                    {hit.asset.tags.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {hit.asset.tags.map((t) => (
+                          <TagPill key={t.id} name={t.name} color={t.color} />
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </Link>
               )
             })}
