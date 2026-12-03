@@ -1,11 +1,18 @@
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 
 SQLITE_SIDECAR_SUFFIXES = ("", "-wal", "-shm", "-journal")
-VERSION = "0.2.2"
+VERSION = "0.4.0"
+
+DEFAULT_AGY_L2_MODEL = "gemini-4-hydrogen-low"
+DEFAULT_AGY_L3_MODEL = "gemini-4-hydrogen-medium"
+DEFAULT_AGY_ALLOWED_MODELS = frozenset({DEFAULT_AGY_L2_MODEL, DEFAULT_AGY_L3_MODEL})
+BLOCKED_AGY_MODELS = frozenset({"gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"})
+AGY_MODEL_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}"
 
 
 def env_bool(name: str, default: bool) -> bool:
@@ -82,6 +89,9 @@ class Config:
     agy_bridge_url: str = ""
     agy_bridge_token: str = ""
     agy_timeout_seconds: int = 75
+    agy_l2_model: str = DEFAULT_AGY_L2_MODEL
+    agy_l3_model: str = DEFAULT_AGY_L3_MODEL
+    agy_allowed_models: frozenset[str] = DEFAULT_AGY_ALLOWED_MODELS
     feishu_enabled: bool = False
     feishu_app_id: str = ""
     feishu_app_secret: str = field(default="", repr=False)
@@ -151,12 +161,27 @@ class Config:
             agy_bridge_url=os.getenv("LIFEVAULT_AGY_BRIDGE_URL", "").strip(),
             agy_bridge_token=os.getenv("LIFEVAULT_AGY_BRIDGE_TOKEN", ""),
             agy_timeout_seconds=positive_int("LIFEVAULT_AGY_TIMEOUT_SECONDS", 75),
+            agy_l2_model=os.getenv("LIFEVAULT_AGY_L2_MODEL", DEFAULT_AGY_L2_MODEL).strip(),
+            agy_l3_model=os.getenv("LIFEVAULT_AGY_L3_MODEL", DEFAULT_AGY_L3_MODEL).strip(),
+            agy_allowed_models=(
+                env_ids("LIFEVAULT_AGY_ALLOWED_MODELS")
+                if "LIFEVAULT_AGY_ALLOWED_MODELS" in os.environ
+                else DEFAULT_AGY_ALLOWED_MODELS
+            ),
             feishu_enabled=env_bool("FEISHU_ENABLED", False),
             feishu_app_id=os.getenv("FEISHU_APP_ID", "").strip(),
             feishu_app_secret=os.getenv("FEISHU_APP_SECRET", ""),
             feishu_allowed_chat_ids=env_ids("FEISHU_ALLOWED_CHAT_IDS"),
             feishu_allowed_open_ids=env_ids("FEISHU_ALLOWED_OPEN_IDS"),
             feishu_web_base_url=os.getenv("FEISHU_WEB_BASE_URL", "").strip(),
+        )
+
+    def agy_model_allowed(self, model: str) -> bool:
+        return (
+            isinstance(model, str)
+            and re.fullmatch(AGY_MODEL_PATTERN, model) is not None
+            and model.casefold() not in BLOCKED_AGY_MODELS
+            and model in self.agy_allowed_models
         )
 
     @property

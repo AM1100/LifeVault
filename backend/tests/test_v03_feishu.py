@@ -173,7 +173,7 @@ def test_0005_upgrade_preserves_existing_assets_and_matches_models(tmp_path):
             )
             command.upgrade(config, "head")
             command.check(config)
-            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0005"
+            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0006"
             assert (
                 conn.scalar(text("SELECT value_json FROM settings WHERE key='theme'")) == '"light"'
             )
@@ -517,7 +517,7 @@ def test_bridge_uses_strict_tool_denials_and_optional_flag(monkeypatch, advertis
         "recent_turns": [],
     }
     result = bridge.feishu_analyze("/feishu/intent", "fixture-model", context, 2)
-    assert result == {"intent": "search_and_send", "query": "test"}
+    assert result == ({"intent": "search_and_send", "query": "test"}, None)
     qa = bridge.feishu_analyze(
         "/feishu/qa",
         "fixture-model",
@@ -527,7 +527,7 @@ def test_bridge_uses_strict_tool_denials_and_optional_flag(monkeypatch, advertis
         },
         2,
     )
-    assert qa == {"status": "insufficient_evidence", "claims": []}
+    assert qa == ({"status": "insufficient_evidence", "claims": []}, None)
     for probe, inference in ((calls[0], calls[1]), (calls[2], calls[3])):
         args, directory, items = inference
         assert not items and directory != probe[1]
@@ -714,7 +714,8 @@ def test_qa_answers_with_verified_asset_citation_only(bot, monkeypatch):
         ),
     )
 
-    def qa(model, context):
+    def qa(model, context, *, tier):
+        assert tier == "L2"
         assert len(context["snippets"]) == 1
         assert context["snippets"][0]["text"] == "课程时间是星期二。"
         assert set(context["snippets"][0]) == {"id", "text"}
@@ -907,7 +908,8 @@ def test_spotify_photo_qa_uses_the_image_summary_as_cited_evidence(bot, monkeypa
         ),
     )
 
-    def qa(_model, context):
+    def qa(_model, context, *, tier):
+        assert tier == "L2"
         assert context["question"] == "Spotify那张图听了多少分钟"
         assert context["snippets"] == [
             {"id": "S1", "text": "Spotify 年度回顾显示听了 4,282 分钟。"}

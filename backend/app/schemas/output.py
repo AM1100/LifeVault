@@ -238,11 +238,42 @@ class Settings(BaseModel):
     ai_max_folder_depth: int
     managed_top_folders: list[str]
     agy_model: str
+    agy_l2_model: str
+    agy_l3_model: str
     allowed_roots: list[str]
     max_file_size_mb: int
     index_max_workers: int
     upload_enabled: bool
     version: str
+
+
+class AgyCallSummary(BaseModel):
+    calls: int
+    failed: int
+    avg_duration_ms: float
+    total_tokens: int
+
+
+class AgyCallLog(BaseModel):
+    id: str
+    task_type: Literal["organize", "feishu_intent", "feishu_qa"]
+    tier: Literal["L2", "L3"]
+    model: str
+    status: Literal["success", "failed"]
+    duration_ms: int
+    input_tokens: int | None
+    output_tokens: int | None
+    thinking_tokens: int | None
+    total_tokens: int | None
+    error_message: str | None
+    created_at: str
+
+
+class AgyMetrics(BaseModel):
+    total_calls: int
+    by_tier: dict[Literal["L2", "L3"], AgyCallSummary]
+    by_model: dict[str, AgyCallSummary]
+    recent: list[AgyCallLog]
 
 
 class DuplicateGroup(BaseModel):

@@ -28,7 +28,7 @@ class JobRunner:
         self.parser = ParseWorker(config.parse_timeout_seconds)
         self.ocr_worker = OCRWorker(config.parse_timeout_seconds)
         self.text_models = TextModels(config.models_dir)
-        self.agy = AgyClient(config)
+        self.agy = AgyClient(config, db)
         self.scanner = Scanner(db, config, guard, self.parser)
         self.stop_signal = Event()
         self.work = Event()

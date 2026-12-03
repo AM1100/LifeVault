@@ -10,6 +10,7 @@ from pydantic import (
     field_validator,
 )
 
+from app.core.config import AGY_MODEL_PATTERN
 from app.core.organize_paths import top_folder_names
 
 Category = Literal["documents", "images", "notes", "code", "other"]
@@ -23,7 +24,7 @@ SearchMode = Literal["hybrid", "keyword", "semantic"]
 OrganizeStatus = Literal[
     "unorganized", "pending_review", "auto_organized", "manual_organized", "ignored", "failed"
 ]
-ModelName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$")]
+ModelName = Annotated[str, StringConstraints(pattern=rf"^{AGY_MODEL_PATTERN}$")]
 FolderNames = Annotated[
     list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]],
     Field(min_length=1, max_length=30),
@@ -117,6 +118,8 @@ class PreferencesPatch(Patch):
     ai_max_folder_depth: Annotated[int, Field(ge=1, le=3)] | None = None
     managed_top_folders: FolderNames | None = None
     agy_model: ModelName | None = None
+    agy_l2_model: ModelName | None = None
+    agy_l3_model: ModelName | None = None
 
 
 def parse_date(value: str, end: bool) -> datetime:

@@ -20,6 +20,7 @@ import type {
   OrganizeAccept,
   OrganizeHealth,
   OrganizeLog,
+  OrganizeMetrics,
   OrganizeSettings,
   OrganizeStatus,
   PaginatedResponse,
@@ -197,6 +198,7 @@ export const api = {
     undo: (id: string) => request<AssetSummary>(`/organize/assets/${id}/undo`, { method: 'POST' }),
     logs: (id: string) => request<{ items: OrganizeLog[] }>(`/organize/assets/${id}/logs`),
     health: () => request<OrganizeHealth>('/organize/health'),
+    metrics: () => request<OrganizeMetrics>('/organize/metrics'),
   },
 
   assets: {

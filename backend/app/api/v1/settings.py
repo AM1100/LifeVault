@@ -14,7 +14,7 @@ router = APIRouter(prefix="/settings", tags=["settings"])
 
 def payload(conn, state):
     return {
-        **settings.preferences(conn),
+        **settings.preferences(conn, state.config),
         "allowed_roots": list(map(str, state.guard.allowed_roots)),
         "max_file_size_mb": state.config.max_file_size_mb,
         "index_max_workers": 1,
@@ -33,7 +33,7 @@ def get_settings(request: Request):
 @router.patch("", response_model=Settings)
 def update_settings(body: PreferencesPatch, request: Request):
     state = runtime(request)
-    values = body.model_dump(exclude_unset=True)
+    values = settings.validated_agy_settings(body.model_dump(exclude_unset=True), state.config)
     changed_patterns = "exclude_patterns_global" in values
     with state.db.write() as conn:
         settings.save(conn, values)

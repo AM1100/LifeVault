@@ -286,7 +286,12 @@ describe('整理设置', () => {
     fireEvent.change(screen.getByLabelText('自动归档置信度阈值（%）'), { target: { value: '91' } })
     fireEvent.change(screen.getByLabelText('最大目录深度'), { target: { value: '3' } })
     fireEvent.change(screen.getByLabelText('托管顶级目录（用逗号分隔）'), { target: { value: 'Documents,Notes' } })
-    fireEvent.change(screen.getByLabelText('agy 模型'), { target: { value: 'another-model' } })
+    fireEvent.change(screen.getByLabelText('L2 默认模型（分类 / 意图 / 摘要 / 标签）'), {
+      target: { value: 'gemini-4-hydrogen-low' },
+    })
+    fireEvent.change(screen.getByLabelText('L3 复杂任务模型（多文档问答 / 跨文档分析）'), {
+      target: { value: 'gemini-4-hydrogen-medium' },
+    })
     fireEvent.click(screen.getByRole('button', { name: '保存整理设置' }))
 
     expect(await screen.findByText('智能整理设置已保存')).toBeInTheDocument()
@@ -298,7 +303,9 @@ describe('整理设置', () => {
       ai_allow_new_subfolders: true,
       ai_max_folder_depth: 3,
       managed_top_folders: ['Documents', 'Notes'],
-      agy_model: 'another-model',
+      agy_model: 'gemini-4-hydrogen-low',
+      agy_l2_model: 'gemini-4-hydrogen-low',
+      agy_l3_model: 'gemini-4-hydrogen-medium',
     })
   })
 })

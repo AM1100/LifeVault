@@ -339,3 +339,24 @@ Index(
     feishu_audit_logs.c.created_at,
     feishu_audit_logs.c.id,
 )
+
+
+agy_call_logs = Table(
+    "agy_call_logs",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("task_type", Text, nullable=False),
+    Column("tier", Text, nullable=False),
+    Column("model", Text, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("duration_ms", Integer, nullable=False),
+    Column("input_tokens", Integer),
+    Column("output_tokens", Integer),
+    Column("thinking_tokens", Integer),
+    Column("total_tokens", Integer),
+    Column("error_message", Text),
+    Column("created_at", DateTime, nullable=False),
+    CheckConstraint("tier IN ('L2', 'L3')", name="ck_agy_tier"),
+    CheckConstraint("status IN ('success', 'failed')", name="ck_agy_status"),
+)
+Index("idx_agy_call_logs_created_at", agy_call_logs.c.created_at)

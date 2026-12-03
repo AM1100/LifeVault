@@ -284,6 +284,21 @@ export interface OrganizeSettings {
   ai_max_folder_depth: number
   managed_top_folders: string[]
   agy_model: string
+  agy_l2_model?: string
+  agy_l3_model?: string
+}
+
+export interface TierMetric {
+  calls: number
+  failed: number
+  avg_duration_ms: number
+  total_tokens: number
+}
+
+export interface OrganizeMetrics {
+  total_calls: number
+  by_tier: Record<string, TierMetric>
+  by_model: Record<string, TierMetric>
 }
 
 export interface SettingsResponse extends OrganizeSettings {

@@ -13,6 +13,7 @@ from PIL import Image, UnidentifiedImageError
 from sqlalchemy import func, or_, select
 from starlette.datastructures import UploadFile
 
+from app.ai.routing import qa_tier
 from app.core.errors import ApiError
 from app.database.engine import utcnow
 from app.feishu import store
@@ -614,7 +615,7 @@ class Assistant:
             return
         store.finish(self.db, row, "completed", intent=reference["intent"], asset=asset)
 
-    def answer(self, row, question, query, matches, model):
+    def answer(self, row, question, query, matches, settings):
         snippets = []
         references = {}
         terms = query_tokens(search_phrase(query))
@@ -670,7 +671,11 @@ class Assistant:
         if not snippets:
             self.reply(row, "现有文件中没有足够证据回答。")
             return
-        result = self.runner.agy.feishu_qa(model, {"question": question, "snippets": snippets})
+        tier = qa_tier(question, {asset["id"] for asset, _, _ in references.values()})
+        model = settings["agy_l3_model"] if tier == "L3" else settings["agy_l2_model"]
+        result = self.runner.agy.feishu_qa(
+            model, {"question": question, "snippets": snippets}, tier=tier
+        )
         claims = grounded(result, {item["id"]: item["text"] for item in snippets})
         lines = []
         try:
@@ -754,7 +759,7 @@ class Assistant:
         return intent, None, False, False
 
     def handle_natural(self, row, session, text, settings):
-        model = settings["agy_model"]
+        model = settings["agy_l2_model"]
         try:
             decision = self.runner.agy.feishu_intent(
                 model,
@@ -776,7 +781,7 @@ class Assistant:
                 ):
                     matches, total = self.lookup(text, request=text)
                 if intent == "qa_with_citations":
-                    self.answer(row, text, decision.query, matches, model)
+                    self.answer(row, text, decision.query, matches, settings)
                 else:
                     return (
                         intent,
@@ -813,7 +818,7 @@ class Assistant:
             return
         with self.db.read() as conn:
             session = store.session(conn, row)
-            settings = preferences(conn)
+            settings = preferences(conn, self.worker.config)
         if row["effect_ref_json"] and row["effect_state"] == "applied":
             self.follow_up(row, session, settings)
             return

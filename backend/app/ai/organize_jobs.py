@@ -171,14 +171,14 @@ def process(runner, job_id, asset_id, check_cancel):
     guard = runner.scanner.guard
     with runner.db.read() as conn:
         record = managed_asset(conn, guard, asset_id)
-        config = preferences(conn)
+        config = preferences(conn, runner.scanner.config)
         if not config["ai_organize_enabled"]:
             raise ApiError(409, "ORGANIZE_DISABLED", "AI organization is disabled.")
         context = analysis_context(conn, record, config, guard=guard)
 
     initial = record["updated_at"], record["relative_path"]
     try:
-        decision = runner.agy.analyze(config["agy_model"], context).model_dump()
+        decision = runner.agy.analyze(config["agy_l2_model"], context).model_dump()
         check_cancel()
         decision["has_content"] = (not context["content_empty"]) or bool(
             context.get("has_visual_input")

@@ -5,12 +5,13 @@ from pydantic import Field, StringConstraints
 from sqlalchemy import select, update
 
 from app.ai.organize_jobs import enqueue, inbox_candidates
+from app.ai.telemetry import metrics as agy_metrics
 from app.api.v1.dependencies import Page, PageSize, runtime
 from app.database.engine import utcnow
 from app.models.tables import assets, organize_logs
 from app.repositories.assets import page_response, paginate, summaries
 from app.schemas.input import Identifier, Patch
-from app.schemas.output import AssetSummary, IndexJob, PageResponse
+from app.schemas.output import AgyMetrics, AssetSummary, IndexJob, PageResponse
 from app.services.organize import log_payload, managed_asset, move_asset, write_log
 
 router = APIRouter(prefix="/organize", tags=["organize"])
@@ -141,3 +142,9 @@ def logs(asset_id: str, request: Request):
 @router.get("/health")
 def health(request: Request):
     return runtime(request).runner.agy.health()
+
+
+@router.get("/metrics", response_model=AgyMetrics)
+def metrics(request: Request):
+    with runtime(request).db.read() as conn:
+        return agy_metrics(conn)

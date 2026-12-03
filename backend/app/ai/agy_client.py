@@ -1,4 +1,6 @@
 import json
+import re
+from time import monotonic
 from typing import Annotated
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -13,6 +15,9 @@ from pydantic import (
     field_validator,
 )
 
+from app.ai.routing import Tier
+from app.ai.telemetry import record_call
+from app.core.config import AGY_MODEL_PATTERN
 from app.core.errors import ApiError
 from app.core.organize_paths import path_parts
 from app.feishu.contracts import QAOutput, intent_output
@@ -49,7 +54,9 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class AgyClient:
-    def __init__(self, config):
+    def __init__(self, config, db=None):
+        self.config = config
+        self.db = db
         self.url = config.agy_bridge_url.rstrip("/")
         self.token = config.agy_bridge_token
         self.timeout = config.agy_timeout_seconds
@@ -84,6 +91,12 @@ class AgyClient:
                 raise ValueError
             return json.loads(raw)
         except HTTPError as exc:
+            if exc.code == 429:
+                raise ApiError(429, "AGY_BUSY", "The AGY bridge is busy.") from exc
+            if exc.code == 400:
+                raise ApiError(
+                    502, "AGY_REQUEST_REJECTED", "The AGY bridge rejected the request."
+                ) from exc
             if exc.code == 503:
                 raise ApiError(503, "AGY_UNAVAILABLE", "The AGY bridge is unavailable.") from exc
             if exc.code == 504:
@@ -103,26 +116,72 @@ class AgyClient:
             ) from exc
 
     def analyze(self, model, context) -> Suggestion:
-        data = self.request("/analyze", {"model": model, "context": context})
-        try:
-            return Suggestion.model_validate(data["structured_output"])
-        except (KeyError, TypeError, ValidationError) as exc:
-            raise ApiError(
-                502, "AGY_INVALID_RESPONSE", "The AGY bridge did not return a valid suggestion."
-            ) from exc
+        return self.call(
+            "/analyze", "organize", "L2", model, {"context": context}, Suggestion.model_validate
+        )
 
     def feishu_intent(self, model, context):
-        return self.feishu_output("/feishu/intent", model, context, intent_output.validate_python)
+        return self.call(
+            "/feishu/intent",
+            "feishu_intent",
+            "L2",
+            model,
+            context,
+            intent_output.validate_python,
+            timeout=min(self.timeout, 50),
+        )
 
-    def feishu_qa(self, model, context):
-        return self.feishu_output("/feishu/qa", model, context, QAOutput.model_validate)
+    def feishu_qa(self, model, context, *, tier: Tier = "L2"):
+        return self.call(
+            "/feishu/qa",
+            "feishu_qa",
+            tier,
+            model,
+            context,
+            QAOutput.model_validate,
+            timeout=min(self.timeout, 50),
+        )
 
-    def feishu_output(self, path, model, context, validate):
-        data = self.request(path, {**context, "model": model}, timeout=min(self.timeout, 50))
+    def call(self, path, task_type, tier, model, context, validate, *, timeout=None):
+        start = monotonic()
+        meta = {}
+        error = "The AGY call did not complete."
         try:
-            return validate(data["structured_output"])
+            if not self.config.agy_model_allowed(model):
+                raise ApiError(
+                    422, "AGY_MODEL_NOT_ALLOWED", "The selected AGY model is not allowed."
+                )
+            data = self.request(path, {**context, "model": model}, timeout=timeout)
+            if not isinstance(data, dict):
+                raise TypeError
+            if isinstance(data.get("meta"), dict):
+                reported = data["meta"].get("model")
+                if reported is not None and reported != model:
+                    raise ApiError(
+                        502, "AGY_MODEL_MISMATCH", "The AGY bridge reported a different model."
+                    )
+                meta = data["meta"]
+            result = validate(data["structured_output"])
+            error = None
+            return result
+        except ApiError as exc:
+            error = exc.message
+            raise
         except (KeyError, TypeError, ValidationError) as exc:
-            raise ApiError(502, "AGY_INVALID_RESPONSE", "Invalid AGY response.") from exc
+            error = "The AGY bridge returned invalid structured output."
+            raise ApiError(502, "AGY_INVALID_RESPONSE", error) from exc
+        finally:
+            record_call(
+                self.db,
+                task_type=task_type,
+                tier=tier,
+                model=model
+                if isinstance(model, str) and re.fullmatch(AGY_MODEL_PATTERN, model)
+                else "invalid-model",
+                error=error,
+                elapsed_ms=round((monotonic() - start) * 1000),
+                meta=meta,
+            )
 
     def health(self):
         try:

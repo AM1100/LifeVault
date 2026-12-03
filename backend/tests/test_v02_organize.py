@@ -96,7 +96,7 @@ def test_0004_upgrade_keeps_existing_sqlite_content(tmp_path):
     with db.read() as conn:
         cfg.attributes["connection"] = conn
         command.check(cfg)
-        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0005"
+        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0006"
         assert conn.exec_driver_sql(
             "SELECT relative_path,summary_source,organize_status FROM assets"
         ).one() == ("old.txt", "none", "unorganized")
@@ -125,7 +125,7 @@ def test_default_upload_destination_and_settings(managed):
         "Photos",
         "Archive",
     ]
-    assert settings["agy_model"] == "gemini-4-hydrogen-medium"
+    assert settings["agy_model"] == settings["agy_l2_model"] == "gemini-4-hydrogen-low"
     assert (
         managed.client.patch(
             f"{API}/settings", headers=managed.csrf, json={"managed_top_folders": ["../bad"]}
@@ -241,7 +241,7 @@ def test_auto_archive_preserves_content_vectors_history_and_manual_tags(managed,
         "Python": "manual",
         "notes": "ai",
     }
-    assert received[0][0] == "gemini-4-hydrogen-medium" and not received[0][1]["content_empty"]
+    assert received[0][0] == "gemini-4-hydrogen-low" and not received[0][1]["content_empty"]
     assert derived_rows() == before
     assert not (managed.root / asset["relative_path"]).exists()
     assert (managed.root / updated["relative_path"]).read_bytes() == b"uniquepreservationword"
@@ -425,7 +425,10 @@ def test_host_bridge_uses_isolated_strict_cli_arguments(monkeypatch, tmp_path):
         return CompletedProcess(args, 0, json.dumps({"structured_output": decision}).encode())
 
     monkeypatch.setattr(bridge.subprocess, "run", run)
-    assert bridge.analyze("gemini-4-hydrogen-medium", {"content_excerpt": "fixture"}, 3) == decision
+    assert bridge.analyze("gemini-4-hydrogen-medium", {"content_excerpt": "fixture"}, 3) == (
+        decision,
+        None,
+    )
     assert not Path(captured["cwd"]).exists()
 
 
@@ -447,7 +450,7 @@ def test_bridge_http_rejects_wrong_token_and_returns_validated_result(config, mo
         "reason": "Fixture",
     }
     monkeypatch.setattr(bridge, "agy_version", lambda: "agy fixture")
-    monkeypatch.setattr(bridge, "analyze", lambda *_: decision)
+    monkeypatch.setattr(bridge, "analyze", lambda *_: (decision, None))
     with bridge.BridgeServer(
         "127.0.0.1", 0, "synthetic-valid", "gemini-4-hydrogen-medium", 1
     ) as server:

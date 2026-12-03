@@ -21,7 +21,9 @@ from time import monotonic
 
 AGY = "/usr/local/bin/agy"
 DEFAULT_BIND = "172.18.0.1"
-DEFAULT_MODEL = "gemini-4-hydrogen-medium"
+DEFAULT_MODEL = "gemini-4-hydrogen-low"
+DEFAULT_ALLOWED_MODELS = frozenset({DEFAULT_MODEL, "gemini-4-hydrogen-medium"})
+BLOCKED_MODELS = frozenset({"gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"})
 MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}")
 MAX_BODY = 3 * 1024 * 1024
 MAX_OUTPUT = 64 * 1024
@@ -202,10 +204,10 @@ def analyze(model, context, deadline):
         )
     if len(result.stdout) > MAX_OUTPUT:
         raise ValueError("AGY output exceeded its size bound.")
-    payload = json.loads(result.stdout)
+    payload = strict_json(result.stdout)
     if not isinstance(payload, dict) or payload.get("status") not in {None, "SUCCESS"}:
         raise ValueError("AGY analysis did not succeed.")
-    return validated_output(payload.get("structured_output"))
+    return validated_output(payload.get("structured_output")), payload.get("usage")
 
 
 @lru_cache(maxsize=1)
@@ -497,7 +499,7 @@ def feishu_analyze(route, model, context, deadline):
     output = strict_json(raw)
     if not isinstance(output, dict) or output.get("status") not in (None, "SUCCESS"):
         raise ValueError("AGY failed")
-    return feishu_result(route, output.get("structured_output"))
+    return feishu_result(route, output.get("structured_output")), output.get("usage")
 
 
 class BridgeHandler(BaseHTTPRequestHandler):
@@ -552,35 +554,63 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 raise ValueError
             request = strict_json(raw)
             model = request.get("model", self.server.model)
+            if not allowed_model(model, self.server.allowed_models):
+                return self.send_json(400, {"error": "The selected AGY model is not allowed."})
             context = (
                 request["context"] if self.path == "/analyze" else feishu_input(self.path, request)
             )
-            if not isinstance(model, str) or not MODEL_NAME.fullmatch(model):
-                raise ValueError
             if not isinstance(context, dict) or len(context.get("content_excerpt", "")) > 4000:
                 raise ValueError
         except (ValueError, TypeError, AttributeError, KeyError, OSError):
             return self.send_json(400, {"error": "Invalid analysis request."})
         if not self.server.work.acquire(blocking=False):
             return self.send_json(429, {"error": "The bridge is busy."})
+        started = monotonic()
         try:
             if self.path == "/analyze":
-                result = analyze(model, context, self.server.deadline)
+                result, usage = analyze(model, context, self.server.deadline)
             else:
-                result = feishu_analyze(self.path, model, context, min(self.server.deadline, 45))
+                result, usage = feishu_analyze(
+                    self.path, model, context, min(self.server.deadline, 45)
+                )
         except subprocess.TimeoutExpired:
             return self.send_json(504, {"error": "AGY analysis timed out."})
         except (ValueError, OSError, subprocess.SubprocessError):
             return self.send_json(502, {"error": "AGY analysis failed."})
         finally:
             self.server.work.release()
-        return self.send_json(200, {"structured_output": result})
+        return self.send_json(
+            200,
+            {
+                "structured_output": result,
+                "meta": {
+                    "model": model,
+                    "duration_ms": round((monotonic() - started) * 1000),
+                    "usage": usage,
+                },
+            },
+        )
+
+
+def allowed_model(model, allowed_models):
+    return (
+        isinstance(model, str)
+        and MODEL_NAME.fullmatch(model) is not None
+        and model.casefold() not in BLOCKED_MODELS
+        and model in allowed_models
+    )
+
+
+def configured_models():
+    raw = os.getenv("LIFEVAULT_BRIDGE_ALLOWED_MODELS")
+    return DEFAULT_ALLOWED_MODELS if raw is None else frozenset(raw.replace(",", " ").split())
 
 
 class BridgeServer(ThreadingHTTPServer):
-    def __init__(self, bind, port, token, model, deadline):
+    def __init__(self, bind, port, token, model, deadline, *, allowed_models=None):
         self.token = token.encode()
         self.model = model
+        self.allowed_models = configured_models() if allowed_models is None else allowed_models
         self.deadline = deadline
         self.work = Lock()
         super().__init__((bind, port), BridgeHandler)
@@ -591,8 +621,9 @@ def main():
     model = os.getenv("LIFEVAULT_BRIDGE_MODEL", DEFAULT_MODEL)
     if bind != DEFAULT_BIND and not ipaddress.IPv4Address(bind).is_loopback:
         raise ValueError("Bind the bridge to the LifeVault gateway or IPv4 loopback.")
-    if not MODEL_NAME.fullmatch(model):
-        raise ValueError("Invalid AGY model ID.")
+    allowed_models = configured_models()
+    if not allowed_model(model, allowed_models):
+        raise ValueError("The default AGY bridge model is not allowed.")
     # The service runs under an independent account with ProtectHome enabled.
     if not Path(AGY).is_file():
         raise FileNotFoundError("Install the isolated AGY binary at /usr/local/bin/agy.")
@@ -602,6 +633,7 @@ def main():
         os.getenv("LIFEVAULT_AGY_BRIDGE_TOKEN", ""),
         model,
         max(1, min(300, int(os.getenv("LIFEVAULT_BRIDGE_AGY_TIMEOUT_SECONDS", "60")))),
+        allowed_models=allowed_models,
     ) as server:
         server.serve_forever()
 

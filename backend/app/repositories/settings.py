@@ -3,6 +3,13 @@ import json
 from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
+from app.core.config import (
+    DEFAULT_AGY_ALLOWED_MODELS,
+    DEFAULT_AGY_L2_MODEL,
+    DEFAULT_AGY_L3_MODEL,
+    Config,
+)
+from app.core.errors import ApiError
 from app.database.engine import utcnow
 from app.models.tables import settings
 
@@ -25,19 +32,58 @@ DEFAULTS = {
     "ai_allow_new_subfolders": True,
     "ai_max_folder_depth": 2,
     "managed_top_folders": ["Documents", "Study", "Code", "Notes", "Photos", "Archive"],
-    "agy_model": "gemini-4-hydrogen-medium",
+    "agy_model": DEFAULT_AGY_L2_MODEL,
+    "agy_l2_model": DEFAULT_AGY_L2_MODEL,
+    "agy_l3_model": DEFAULT_AGY_L3_MODEL,
 }
 
 
-def preferences(conn) -> dict:
-    return {
-        **DEFAULTS,
-        **{
-            key: json.loads(value)
-            for key, value in conn.execute(select(settings.c.key, settings.c.value_json))
-            if key in DEFAULTS
-        },
+def default_model_allowed(model):
+    return isinstance(model, str) and model in DEFAULT_AGY_ALLOWED_MODELS
+
+
+def preferences(conn, config: Config | None = None) -> dict:
+    stored = {
+        key: json.loads(value)
+        for key, value in conn.execute(select(settings.c.key, settings.c.value_json))
+        if key in DEFAULTS
     }
+    values = {**DEFAULTS, **stored}
+    # Preserve explicitly saved pre-tier choices if the deployment still allows them.
+    legacy = stored.get("agy_model")
+    l2_override = stored.get("agy_l2_model", legacy)
+    l3_override = stored.get("agy_l3_model")
+    if config is None:
+        allowed = default_model_allowed
+        l2_default, l3_default = DEFAULT_AGY_L2_MODEL, DEFAULT_AGY_L3_MODEL
+    else:
+        allowed = config.agy_model_allowed
+        l2_default, l3_default = config.agy_l2_model, config.agy_l3_model
+    l2 = l2_override if allowed(l2_override) else l2_default
+    l3 = l3_override if allowed(l3_override) else l3_default
+    return {**values, "agy_model": l2, "agy_l2_model": l2, "agy_l3_model": l3}
+
+
+def validated_agy_settings(values: dict, config: Config) -> dict:
+    keys = ("agy_model", "agy_l2_model", "agy_l3_model")
+    invalid = [key for key in keys if key in values and not config.agy_model_allowed(values[key])]
+    if invalid:
+        raise ApiError(
+            422,
+            "AGY_MODEL_NOT_ALLOWED",
+            "The selected AGY model is not allowed.",
+            {"fields": invalid},
+        )
+    if (
+        "agy_model" in values
+        and "agy_l2_model" in values
+        and values["agy_model"] != values["agy_l2_model"]
+    ):
+        raise ApiError(422, "AGY_MODEL_CONFLICT", "agy_model and agy_l2_model must agree.")
+    if "agy_l2_model" in values or "agy_model" in values:
+        l2 = values.get("agy_l2_model", values.get("agy_model"))
+        return {**values, "agy_model": l2, "agy_l2_model": l2}
+    return values
 
 
 def save(conn, updates: dict) -> None:
