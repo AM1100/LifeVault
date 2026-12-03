@@ -58,6 +58,8 @@ def retry(job_id: str, request: Request):
         job = jobs.queue(
             conn, previous["source_id"], previous["mode"], job_type=previous["job_type"]
         )
+        if previous["job_type"] == "ocr":
+            jobs.transfer_ocr_targets(conn, job_id, job["id"])
     state.runner.notify()
     return job
 

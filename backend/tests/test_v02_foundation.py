@@ -42,7 +42,7 @@ def test_real_v01_to_v02_upgrade_preserves_fts_and_matches_models(tmp_path):
     with db.read() as conn:
         cfg.attributes["connection"] = conn
         command.check(cfg)
-        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0002"
+        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0003"
         assert conn.exec_driver_sql(
             "SELECT status,require_sentinel,last_error FROM data_sources"
         ).one() == ("healthy", 0, None)
@@ -293,15 +293,18 @@ def test_backup_retention_and_failed_verification(vault):
 def test_model_registry_preferences_without_download(vault):
     route = f"{API}/models"
     entries = vault.client.get(route).json()["items"]
-    assert {entry["id"] for entry in entries} == {
+    catalog = {entry["id"]: entry for entry in entries}
+    assert set(catalog) == {
         "bge-small-zh-v1.5",
         "rapidocr-ppocrv4",
         "mobileclip-s0",
+        "local-zh-en-ngram-384",
     }
-    assert all(
-        entry["status"] == "not_downloaded" and not entry["enabled"] and not entry["loaded"]
-        for entry in entries
-    )
+    for name in ("bge-small-zh-v1.5", "mobileclip-s0"):
+        assert catalog[name]["status"] == "not_downloaded" and not catalog[name]["enabled"]
+    for name in ("rapidocr-ppocrv4", "local-zh-en-ngram-384"):
+        assert catalog[name]["status"] == "ready" and catalog[name]["enabled"]
+    assert all(not entry["loaded"] for entry in entries)
     model = route + "/bge-small-zh-v1.5"
     enabled = vault.client.post(model + "/enable", headers=vault.csrf).json()
     assert enabled["enabled"] and not enabled["loaded"] and enabled["local_path"] is None
@@ -313,7 +316,7 @@ def test_model_registry_preferences_without_download(vault):
 
 def test_unavailable_ai_job_fails_explicitly(vault):
     source = vault.register()
-    result = vault.wait(queue(vault, source, job_type="ocr")["id"])
+    result = vault.wait(queue(vault, source, job_type="embed_image")["id"])
     assert result["status"] == "failed"
     assert "AI engine" in result["error_message"]
 

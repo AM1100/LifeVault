@@ -6,7 +6,12 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from app.database.engine import utcnow
 from app.models.tables import settings
 
-DEFAULTS = {"theme": "dark", "default_view_mode": "list", "exclude_patterns_global": []}
+DEFAULTS = {
+    "theme": "dark",
+    "default_view_mode": "list",
+    "exclude_patterns_global": [],
+    "search_history_enabled": True,
+}
 
 
 def preferences(conn) -> dict:

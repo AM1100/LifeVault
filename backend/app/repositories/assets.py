@@ -8,6 +8,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from app.core.errors import missing
 from app.database.engine import timestamp
 from app.models.tables import asset_contents, asset_tags, assets, data_sources, tags
+from app.search.vectors import invalidate
 
 
 def asset_query():
@@ -117,30 +118,61 @@ def page_response(items: list, total: int, page: int, size: int):
 
 
 def put_indexed_asset(conn, previous, values: dict, extraction, segmented: dict) -> None:
+    asset_id = values["id"]
+    prior = None
     if previous:
-        conn.execute(update(assets).where(assets.c.id == values["id"]).values(**values))
+        prior = (
+            conn.execute(select(asset_contents).where(asset_contents.c.asset_id == asset_id))
+            .mappings()
+            .first()
+        )
+    same_file = previous and values["sha256"] and previous["sha256"] == values["sha256"]
+    preserve_ocr = same_file and prior and prior["ocr_status"] == "completed"
+    if preserve_ocr and prior["raw_text"].strip():
+        values["extraction_status"] = "ok"
+    if previous:
+        conn.execute(update(assets).where(assets.c.id == asset_id).values(**values))
     else:
         conn.execute(insert(assets).values(**values))
-    body = {
-        "asset_id": values["id"],
-        "raw_text": extraction.text,
-        "segmented_text": segmented["content_seg"],
-        "pages_json": json.dumps(extraction.pages, ensure_ascii=False)
-        if extraction.pages
-        else None,
-        "char_count": len(extraction.text),
-        "updated_at": values["updated_at"],
-    }
-    stmt = sqlite_insert(asset_contents).values(**body)
-    conn.execute(stmt.on_conflict_do_update(index_elements=["asset_id"], set_=body))
-    if previous:
-        conn.execute(text("DELETE FROM assets_fts WHERE asset_id = :id"), {"id": values["id"]})
+
+    if preserve_ocr:
+        segmented["content_seg"] = prior["segmented_text"]
+    else:
+        pages = json.dumps(extraction.pages, ensure_ascii=False) if extraction.pages else None
+        changed = (
+            not same_file
+            or not prior
+            or prior["raw_text"] != extraction.text
+            or prior["pages_json"] != pages
+        )
+        if changed:
+            invalidate(conn, asset_id)
+        body = {
+            "asset_id": asset_id,
+            "raw_text": extraction.text,
+            "segmented_text": segmented["content_seg"],
+            "pages_json": pages,
+            "char_count": len(extraction.text),
+            "updated_at": values["updated_at"],
+        }
+        if not same_file:
+            body.update(
+                text_source="native", ocr_status="none", ocr_error=None, ocr_updated_at=None
+            )
+        stmt = sqlite_insert(asset_contents).values(**body)
+        conn.execute(stmt.on_conflict_do_update(index_elements=["asset_id"], set_=body))
+    sync_fts(conn, asset_id, segmented, replace=bool(previous))
+
+
+def sync_fts(conn, asset_id: str, segmented: dict, *, replace: bool = True) -> None:
+    if replace:
+        conn.execute(text("DELETE FROM assets_fts WHERE asset_id = :id"), {"id": asset_id})
     conn.execute(
         text(
             "INSERT INTO assets_fts(asset_id, filename_seg, path_seg, content_seg) "
             "VALUES (:asset_id, :filename_seg, :path_seg, :content_seg)",
         ),
-        {"asset_id": values["id"], **segmented},
+        {"asset_id": asset_id, **segmented},
     )
 
 

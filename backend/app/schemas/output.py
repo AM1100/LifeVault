@@ -2,7 +2,7 @@ from typing import Literal
 
 from pydantic import BaseModel, JsonValue
 
-from app.schemas.input import Category, JobMode, JobStatus, JobType, SourceStatus
+from app.schemas.input import Category, JobMode, JobStatus, JobType, SearchMode, SourceStatus
 
 ExtractionStatus = Literal["ok", "no_text_extracted", "failed"]
 
@@ -117,6 +117,9 @@ class AssetDetail(AssetSummary):
     exif: dict[str, str] | None
     error_message: str | None
     content_summary: str
+    text_source: str = "native"
+    ocr_status: str = "none"
+    ocr_error: str | None = None
     created_at: str
     updated_at: str
 
@@ -143,18 +146,30 @@ class PageResponse[T](BaseModel):
     page_size: int
 
 
+class SearchExplanation(BaseModel):
+    match_type: SearchMode
+    keyword_score: float
+    semantic_score: float
+    matched_fields: list[str]
+    matched_terms: list[str]
+
+
 class SearchHit(BaseModel):
     asset: AssetSummary
     score: float
     snippet: str
-    matched_fields: list[Literal["filename", "path", "content"]]
+    matched_fields: list[Literal["filename", "path", "content", "tags"]]
     matched_page: int | None
+    explanation: SearchExplanation
 
 
 class SearchResponse(PageResponse[SearchHit]):
     query: str
     tokens: list[str]
+    mode: SearchMode
+    mode_used: str
     fallback_used: bool
+    fallback_reason: str | None
     took_ms: float
 
 
@@ -193,6 +208,7 @@ class Settings(BaseModel):
     theme: Literal["dark", "light"]
     default_view_mode: Literal["list", "grid"]
     exclude_patterns_global: list[str]
+    search_history_enabled: bool
     allowed_roots: list[str]
     max_file_size_mb: int
     index_max_workers: int

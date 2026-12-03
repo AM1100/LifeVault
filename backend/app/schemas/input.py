@@ -10,6 +10,7 @@ SourceStatus = Literal[
     "healthy", "unmounted", "inaccessible", "permission_denied", "scanning", "error"
 ]
 JobMode = Literal["incremental", "full"]
+SearchMode = Literal["hybrid", "keyword", "semantic"]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 Password = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 Pattern = Annotated[str, StringConstraints(min_length=1, max_length=256)]
@@ -90,6 +91,7 @@ class PreferencesPatch(Patch):
     theme: Literal["dark", "light"] | None = None
     default_view_mode: Literal["list", "grid"] | None = None
     exclude_patterns_global: Patterns | None = None
+    search_history_enabled: bool | None = None
 
 
 def parse_date(value: str, end: bool) -> datetime:

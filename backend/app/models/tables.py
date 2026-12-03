@@ -199,3 +199,16 @@ backup_records = Table(
     Column("error_message", Text),
     Column("created_at", DateTime, nullable=False),
 )
+
+ocr_job_assets = Table(
+    "ocr_job_assets",
+    metadata,
+    Column("job_id", ForeignKey("index_jobs.id", ondelete="CASCADE"), primary_key=True),
+    Column("asset_id", ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True),
+)
+
+Index("idx_asset_chunks_asset_order", asset_chunks.c.asset_id, asset_chunks.c.chunk_index)
+Index("idx_asset_embeddings_asset_model", asset_embeddings.c.asset_id, asset_embeddings.c.model_id)
+Index("idx_asset_embeddings_chunk_id", asset_embeddings.c.chunk_id)
+Index("idx_asset_embeddings_model_dim", asset_embeddings.c.model_id, asset_embeddings.c.dim)
+Index("idx_ocr_job_assets_asset_id", ocr_job_assets.c.asset_id)

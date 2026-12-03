@@ -15,6 +15,7 @@ from app.api.v1 import (
     duplicates,
     jobs,
     models,
+    ocr,
     search,
     settings,
     sources,
@@ -179,6 +180,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         duplicates,
         backups,
         models,
+        ocr,
     ):
         app.include_router(module.router, prefix=PREFIX)
 

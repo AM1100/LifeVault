@@ -106,3 +106,13 @@ def scan(source_id: str, body: ScanRequest, request: Request):
 @router.post("/{source_id}/check", response_model=SourceCheck)
 def check(source_id: str, request: Request):
     return runtime(request).runner.scanner.check(source_id)
+
+
+@router.post("/{source_id}/embed", status_code=202, response_model=IndexJob)
+def embed(source_id: str, request: Request):
+    state = runtime(request)
+    with state.db.write() as conn:
+        sources.require_enabled(sources.row(conn, source_id))
+        job = jobs.queue(conn, source_id, "incremental", job_type="embed_text")
+    state.runner.notify()
+    return job

@@ -36,8 +36,9 @@ def parse_loop(channel: Connection) -> None:
 
 
 class ParseWorker:
-    def __init__(self, timeout: int):
+    def __init__(self, timeout: int, *, worker=None):
         self.timeout = timeout
+        self.worker = worker
         self.context = multiprocessing.get_context("spawn")
         self.process = None
         self.channel = None
@@ -57,7 +58,7 @@ class ParseWorker:
 
     def start(self) -> None:
         parent, child = self.context.Pipe()
-        process = self.context.Process(target=parse_loop, args=(child,), daemon=True)
+        process = self.context.Process(target=self.worker or parse_loop, args=(child,), daemon=True)
         try:
             process.start()
         except BaseException:

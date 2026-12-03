@@ -10,6 +10,7 @@ from pathlib import Path
 
 from sqlalchemy import select, update
 
+from app.ai.embedding_jobs import queue_new_embeddings
 from app.core.errors import ApiError
 from app.core.path_guard import DIRECTORY_FLAGS, parent_fd
 from app.core.source_mount import EMPTY_ROOT_ERROR, MountProblem, access_problem, source_mount
@@ -241,6 +242,7 @@ class Scanner:
                     last_error=None,
                 )
             )
+            queue_new_embeddings(conn, source_id)
 
     @staticmethod
     def require_running(conn, job_id):

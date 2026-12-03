@@ -57,7 +57,9 @@ class Vault:
         return response.json()["items"]
 
     def search(self, query, **params):
-        response = self.client.get(f"{API}/search", params={"q": query, **params})
+        response = self.client.get(
+            f"{API}/search", params={"q": query, "mode": "keyword", **params}
+        )
         assert response.status_code == 200, response.text
         return response.json()
 

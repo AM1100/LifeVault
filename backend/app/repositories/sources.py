@@ -126,7 +126,16 @@ def cancel_active(conn, source_id: str | None = None):
     query = update(index_jobs).where(index_jobs.c.status.in_(jobs.CANCELLABLE))
     if source_id is not None:
         query = query.where(index_jobs.c.source_id == source_id)
-    conn.execute(query.values(status="cancelled", finished_at=utcnow()))
+    interrupted = select(index_jobs.c.id).where(
+        index_jobs.c.status.in_(jobs.CANCELLABLE),
+        index_jobs.c.job_type == "ocr",
+    )
+    if source_id is not None:
+        interrupted = interrupted.where(index_jobs.c.source_id == source_id)
+    ids = conn.scalars(interrupted).all()
+    conn.execute(query.values(status="cancelled", finished_at=utcnow(), paused_at=None))
+    for job_id in ids:
+        jobs.interrupt_ocr(conn, job_id, "cancelled")
 
 
 def stale_paths(conn, source, guard) -> list[str]:

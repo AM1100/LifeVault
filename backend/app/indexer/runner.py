@@ -4,9 +4,13 @@ from time import monotonic
 
 from sqlalchemy import func, select, update
 
+from app.ai.embedder import TextModels
+from app.ai.embedding_jobs import run_embeddings
+from app.ai.ocr_jobs import initialize_catalog, run_ocr
 from app.core.errors import ApiError
 from app.core.source_mount import MountProblem
 from app.database.engine import utcnow
+from app.extractors.ocr import OCRWorker
 from app.extractors.worker import ParseWorker
 from app.indexer.scanner import JobStopped, Scanner
 from app.models.tables import assets, data_sources, index_jobs
@@ -20,6 +24,8 @@ class JobRunner:
     def __init__(self, db, config, guard):
         self.db = db
         self.parser = ParseWorker(config.parse_timeout_seconds)
+        self.ocr_worker = OCRWorker(config.parse_timeout_seconds)
+        self.text_models = TextModels(config.models_dir)
         self.scanner = Scanner(db, config, guard, self.parser)
         self.stop_signal = Event()
         self.work = Event()
@@ -27,6 +33,7 @@ class JobRunner:
 
     def start(self):
         with self.db.write() as conn:
+            initialize_catalog(conn)
             jobs.requeue_running(conn)
         self.scanner.prune_thumbnails()
         self.thread.start()
@@ -53,6 +60,7 @@ class JobRunner:
                 self.work.wait(1)
         finally:
             self.parser.stop()
+            self.ocr_worker.stop()
 
     def claim(self):
         with self.db.read() as conn:
@@ -99,6 +107,10 @@ class JobRunner:
                 self.scanner.run(job, cancel_if_stopped)
             elif job["job_type"] == "dedup":
                 self.run_dedup(job)
+            elif job["job_type"] == "embed_text":
+                run_embeddings(self, job, cancel_if_stopped)
+            elif job["job_type"] == "ocr":
+                run_ocr(self, job, cancel_if_stopped)
             else:
                 raise ApiError(
                     409,
@@ -120,6 +132,8 @@ class JobRunner:
                     )
                     .values(status="failed", error_message=message, finished_at=utcnow())
                 )
+                if failed.rowcount and job["job_type"] == "ocr":
+                    jobs.interrupt_ocr(conn, job["id"], "failed", message)
                 if failed.rowcount and isinstance(exc, MountProblem):
                     conn.execute(
                         update(data_sources)
