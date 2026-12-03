@@ -72,7 +72,21 @@ before any test body executes:
 
 ---
 
-## 3. Residual risks / follow-ups
+## 3. Explicitly NOT TESTED
+
+These are stated as **NOT TESTED**, not as PASS, because independent QA in this
+environment cannot exercise them. They must not be read as green.
+
+| ID | Item | Verdict | Why |
+|---|---|---|---|
+| QA41-N1 | **Docker image build** (`docker build` / `docker compose up`) | **NOT TESTED** | No Docker daemon is available to the QA agent and the standing constraint forbids invoking it. The compose file and Dockerfile were read for correctness only; the image was never built or booted. **This is a release blocker for anyone claiming container parity.** |
+| QA41-N2 | **Real dual-disk deployment** (SSD system disk + HDD archive disk, `/vault` on the second device) | **NOT TESTED** | Single-disk QA host. `mount_identity()` and the unmounted/empty-root detection are verified by code path and unit tests only; the actual cross-device behaviour (device swap, hot-unplug, full-disk) was never observed on hardware. |
+| QA41-N3 | **Live Feishu push / receive** | **NOT TESTED** | No real Feishu tenant is reachable from QA. Outbox delivery, allowlist enforcement and dedup are verified by code inspection and unit tests; no message was ever delivered to a live chat. |
+| QA41-N4 | Multi-day real budget exhaustion (L2→L3 starvation under a full day of traffic) | **NOT TESTED** | Unit tests only; no soak run. |
+
+---
+
+## 4. Residual risks / follow-ups
 
 | ID | Severity | Item |
 |---|---|---|
@@ -80,12 +94,15 @@ before any test body executes:
 | QA41-02 | P3 | Live per-tier budget exhaustion was verified by code inspection and unit tests, not by a real multi-day soak. |
 | QA41-03 | P3 | `backend/tests/test_index_and_search.py` still hardcodes `/home/yang/LifeVault-Test` (outside my write scope). |
 
-None of these block the release candidate.
+None of these block the release candidate **as a code artifact**; QA41-N1/N2/N3 do
+block any claim of container, hardware or Feishu-parity validation.
 
 ---
 
-## 4. Sign-off
+## 5. Sign-off
 
 Independent regression is green (258 + 17), the isolation guard is behaviourally
 verified, and the six Phase 2–6 security surfaces reviewed in
-`SECURITY-REVIEW.md` all pass. **Recommend proceeding to rc sign-off.**
+`SECURITY-REVIEW.md` all pass. **Recommend proceeding to rc sign-off on the
+understanding that Docker build, real dual-disk and live Feishu push remain
+NOT TESTED.**

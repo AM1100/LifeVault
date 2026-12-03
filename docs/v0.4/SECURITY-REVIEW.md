@@ -21,7 +21,9 @@ Verdict vocabulary: **PASS** / **FAIL** / **BLOCKED** / **NOT TESTED**.
 | 5 | Feishu outbox & SSRF containment | **PASS** |
 | 6 | Health device identity | **PASS** |
 
-No FAIL, no BLOCKED. Two items are **NOT TESTED** end-to-end (listed in §7).
+No FAIL, no BLOCKED. Three release-parity items — **Docker build**, **real
+dual-disk deployment** and **live Feishu push** — are **NOT TESTED** and are
+enumerated in §7; they are evidence gaps, not defects.
 
 ---
 
@@ -168,11 +170,16 @@ No FAIL, no BLOCKED. Two items are **NOT TESTED** end-to-end (listed in §7).
 
 ## 7. Not tested / out of scope
 
-| ID | Item | Status |
-|---|---|---|
-| SEC41-01 | Multi-day real budget exhaustion (L2→L3 starvation behaviour under a genuinely full day of traffic) | **NOT TESTED** — verified by code inspection and unit tests only; no soak was run |
-| SEC41-02 | Physical USB device swap / hot-unplug against a real mount | **NOT TESTED** — identity logic verified by code path only |
-| SEC41-03 | Real Feishu delivery to a live chat | **NOT TESTED** — out of bounds (no real Feishu in QA) |
+None of the following are PASS. They are **NOT TESTED** because the QA environment
+cannot exercise them; each is a gap in *evidence*, not a finding of a flaw.
+
+| ID | Item | Status | Consequence for any readiness claim |
+|---|---|---|---|
+| SEC41-N1 | **Docker image build / container boot** | **NOT TESTED** | No Docker daemon available to QA and the standing constraint forbids using it. Image build, layer contents, non-root user, and the `:ro` vault mount were verified only by reading `Dockerfile`/`compose.yaml`. Any "container parity" claim is unsubstantiated. |
+| SEC41-N2 | **Real dual-disk deployment** (system SSD + archive HDD) | **NOT TESTED** | Single-disk QA host. `mount_identity()` (`st_dev:st_ino:f_fsid`) and the unmounted / empty-root detection are correct by inspection and covered by unit tests, but cross-device swap, hot-unplug and ENOSPC were never observed on hardware. |
+| SEC41-N3 | **Live Feishu push to a real chat** | **NOT TESTED** | No real Feishu tenant reachable. Allowlist enforcement, `dedup_key` and retry bounds are verified statically and by unit tests; no message left the host. |
+| SEC41-01 | Multi-day real budget exhaustion (L2→L3 starvation under a genuinely full day of traffic) | **NOT TESTED** — code inspection + unit tests only; no soak | Per-tier cap logic is correct, but the *interaction* of a real exhausted L2 day with retries and background jobs is unproven. |
+| SEC41-02 | Physical USB device swap / hot-unplug against a real mount | **NOT TESTED** — identity logic verified by code path only | Same hardware gap as SEC41-N2. |
 
 ## 8. Residual risk
 

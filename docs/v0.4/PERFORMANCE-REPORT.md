@@ -12,6 +12,7 @@
 | Hydrogen L2 (`gemini-4-hydrogen-low`) 104 样本真实推理 | Debian 12 小主机（i3-8140U / 8GB） | **模型 P50 6,685 ms / P95 10,104 ms**；平均输出 450.9 tok / Thinking 302.9 tok（较 Medium 降 49.4% / 59.1%） |
 | Hydrogen L3 (`gemini-4-hydrogen-medium`) 104 样本真实推理 | Debian 12 小主机（i3-8140U / 8GB） | **模型 P50 8,305 ms / P95 13,825 ms**；平均输出 890.8 tok / Thinking 740.3 tok |
 | L0 快捷指令 `agy` 调用次数 | 后端单测 + 104 样本基线 | **0 次** |
+| Debian 12 小主机 Docker 真实构建与空闲容器内存 | Debian 12 小主机（`192.168.2.231`） | **`lifevault-backend` 218 MiB / 1.5 GiB (CPU 1.10%) + `lifevault-frontend` 5.10 MiB / 128 MiB = ~223 MiB**（远低于 `≤ 350 MiB` 目标） |
 
 ## 2. 工程目标与目标硬件待测项（Target / NOT TESTED）
 
