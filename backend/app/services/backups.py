@@ -155,6 +155,20 @@ def prepared_restore(
             "UPDATE notification_outbox SET status='DELIVERY_UNKNOWN', lease_until=NULL, "
             "updated_at=CURRENT_TIMESTAMP WHERE status IN ('PENDING', 'SENDING')"
         )
+        # Keep delivery tombstones that were created after the snapshot.
+        sent = live.execute(
+            "SELECT id, dedup_key, provider_uuid, recipient, kind, payload_json, "
+            "CASE WHEN status='SENDING' THEN 'DELIVERY_UNKNOWN' ELSE status END, attempt_count, "
+            "available_at, NULL, last_error, created_at, updated_at, sent_at "
+            "FROM notification_outbox WHERE status IN ('SENT', 'SENDING', 'DELIVERY_UNKNOWN') "
+            "AND updated_at >= datetime('now', '-7 days')"
+        ).fetchall()
+        candidate.executemany(
+            "INSERT INTO notification_outbox VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(dedup_key) DO UPDATE SET status=excluded.status, "
+            "lease_until=NULL, sent_at=excluded.sent_at, attempt_count=excluded.attempt_count",
+            sent,
+        )
         candidate.execute(
             "UPDATE asset_operations SET status='RECOVERY_REQUIRED', lease_until=NULL, worker_id=NULL, "
             "updated_at=CURRENT_TIMESTAMP WHERE status IN ('PLANNED', 'VALIDATED', 'EXECUTING', 'UNDO_PENDING')"

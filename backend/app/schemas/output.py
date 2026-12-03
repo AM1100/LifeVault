@@ -227,6 +227,19 @@ class Stats(BaseModel):
 
 
 class Settings(BaseModel):
+    notify_enabled: bool
+    notify_quiet_start: str
+    notify_quiet_end: str
+    notify_quiet_allow_critical: bool
+    notify_cooldown_minutes: int
+    notify_timezone: str
+    daily_brief_enabled: bool
+    daily_brief_time: str
+    disk_warn_free_pct: int
+    disk_crit_free_pct: int
+    disk_warn_free_gb: int
+    disk_crit_free_gb: int
+    audit_retention_days: int
     ai_daily_bg_l2_limit: int
     ai_daily_user_l2_limit: int
     ai_daily_l3_limit: int

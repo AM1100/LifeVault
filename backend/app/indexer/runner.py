@@ -14,9 +14,17 @@ from app.automation.events import publish_for_job
 from app.automation.schedule import schedule_daily
 from app.core.errors import ApiError
 from app.core.source_mount import MountProblem
-from app.database.engine import utcnow
+from app.database.engine import new_id, utcnow
 from app.extractors.ocr import OCRWorker
 from app.extractors.worker import ParseWorker
+from app.indexer.leases import (
+    CURRENT,
+    HEARTBEAT_SECONDS,
+    LEASE,
+    heartbeat,
+    ownership,
+    recover_stalled,
+)
 from app.indexer.scanner import JobStopped, Scanner
 from app.models.tables import assets, data_sources, index_jobs
 from app.repositories import jobs, sources
@@ -28,6 +36,7 @@ logger = logging.getLogger(__name__)
 class JobRunner:
     def __init__(self, db, config, guard):
         self.db = db
+        self.worker_id = new_id()
         self.parser = ParseWorker(config.parse_timeout_seconds)
         self.ocr_worker = OCRWorker(config.parse_timeout_seconds)
         self.text_models = TextModels(config.models_dir)
@@ -41,7 +50,8 @@ class JobRunner:
     def start(self):
         with self.db.write() as conn:
             initialize_catalog(conn)
-            jobs.requeue_running(conn)
+            recover_stalled(conn, utcnow())
+            jobs.requeue_running(conn, unowned_only=True)
             queue_photo_backfill(conn)
         self.scanner.prune_thumbnails()
         self.thread.start()
@@ -67,8 +77,22 @@ class JobRunner:
                     automated = self.automation.step()
                     job = self.claim()
                     if job:
-                        self.execute(job)
-                        self.report_job_failure(job)
+                        token = CURRENT.set((job["id"], job["worker_id"], job["fence"]))
+                        try:
+                            self.execute(job)
+                            self.report_job_failure(job)
+                        finally:
+                            CURRENT.reset(token)
+                            with self.db.write() as conn:
+                                conn.execute(
+                                    update(index_jobs)
+                                    .where(
+                                        index_jobs.c.id == job["id"],
+                                        *ownership(job),
+                                        index_jobs.c.status.not_in(jobs.RUNNING),
+                                    )
+                                    .values(worker_id=None, lease_until=None)
+                                )
                     if job or automated:
                         continue
                 except Exception:
@@ -86,6 +110,7 @@ class JobRunner:
         if pending is None:
             return None
         with self.db.write() as conn:
+            now = utcnow()
             next_id = (
                 select(index_jobs.c.id)
                 .where(index_jobs.c.status == "pending")
@@ -100,16 +125,24 @@ class JobRunner:
             claimed = conn.scalar(
                 update(index_jobs)
                 .where(index_jobs.c.id == next_id)
-                .values(status="scanning", started_at=utcnow())
+                .values(
+                    status="scanning",
+                    started_at=now,
+                    worker_id=self.worker_id,
+                    fence=index_jobs.c.fence + 1,
+                    heartbeat_at=now,
+                    lease_until=now + LEASE,
+                )
                 .returning(index_jobs.c.id)
             )
             return jobs.row(conn, claimed) if claimed else None
 
     def execute(self, job):
         last_checked = 0.0
+        last_heartbeat = monotonic()
 
         def cancel_if_stopped():
-            nonlocal last_checked
+            nonlocal last_checked, last_heartbeat
             if self.stop_signal.is_set():
                 raise JobStopped
             now = monotonic()
@@ -117,6 +150,11 @@ class JobRunner:
                 with self.db.read() as conn:
                     self.scanner.require_running(conn, job["id"])
                 last_checked = now
+            if now - last_heartbeat >= HEARTBEAT_SECONDS:
+                with self.db.write() as conn:
+                    if not heartbeat(conn, job):
+                        raise JobStopped
+                last_heartbeat = now
 
         try:
             if job["job_type"] in {"scan", "reindex"}:
@@ -147,6 +185,7 @@ class JobRunner:
                     .where(
                         index_jobs.c.id == job["id"],
                         index_jobs.c.status.in_(jobs.RUNNING),
+                        *ownership(job),
                     )
                     .values(status="failed", error_message=message, finished_at=utcnow())
                 )

@@ -16,7 +16,7 @@ from app.ai.gateway import SENSITIVE_TEXT
 from app.ai.routing import qa_tier
 from app.core.errors import ApiError
 from app.database.engine import utcnow
-from app.feishu import store
+from app.feishu import l0, store
 from app.feishu.contracts import command, grounded, safe_text
 from app.feishu.transport import FeishuUnavailable, Oversize
 from app.inbox.ingest import ChunkReader, image_extension, save_uploads, upload_name
@@ -391,7 +391,7 @@ class Assistant:
                 return None
             with self.db.write() as conn:
                 store.change(conn, row, effect_state="prepared")
-            moved = move_asset(self.db, self.guard, identifier, **options)
+            moved = move_asset(self.db, self.guard, identifier, actor="user_feishu", **options)
             self.runner.notify()
         except (ApiError, ValueError):
             self.reply(row, "没有可执行的归档操作，请在 LifeVault 网页检查。")
@@ -714,6 +714,8 @@ class Assistant:
 
     def handle_text(self, row, payload, session, settings):
         text = payload["text"]
+        if local := l0.handle(self, row, text, settings):
+            return local, None, False, False
         authorized = re.fullmatch(r"授权本次问答[：:\s]+(.+)", text, flags=re.DOTALL)
         if authorized:
             question = authorized[1].strip()

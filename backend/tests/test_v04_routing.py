@@ -149,7 +149,7 @@ def test_config_env_and_settings_legacy_alias(vault, monkeypatch):
     assert configured.agy_allowed_models == {"fixture-l2", "fixture-l3"}
 
     settings = vault.client.get(SETTINGS).json()
-    assert settings["version"] == "0.4.0"
+    assert settings["version"] == "0.4.1-rc.1"
     assert settings["agy_model"] == settings["agy_l2_model"] == L2
     assert settings["agy_l3_model"] == L3
     patch = vault.client.patch(SETTINGS, headers=vault.csrf, json={"agy_model": L3})

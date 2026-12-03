@@ -6,7 +6,7 @@ from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 
 SQLITE_SIDECAR_SUFFIXES = ("", "-wal", "-shm", "-journal")
-VERSION = "0.4.0"
+VERSION = "0.4.1-rc.1"
 
 DEFAULT_AGY_L2_MODEL = "gemini-4-hydrogen-low"
 DEFAULT_AGY_L3_MODEL = "gemini-4-hydrogen-medium"

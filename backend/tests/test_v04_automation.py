@@ -362,7 +362,7 @@ def test_web_receipt_reuses_scan_and_indexed_event_plans_safe_archive(managed_va
     for _ in range(100):
         with db.read() as conn:
             operation = conn.execute(select(asset_operations)).mappings().first()
-            if operation:
+            if operation and operation["status"] == "COMMITTED":
                 assert (
                     conn.scalar(
                         select(func.count())
@@ -377,15 +377,15 @@ def test_web_receipt_reuses_scan_and_indexed_event_plans_safe_archive(managed_va
                 break
         sleep(0.04)
     else:
-        pytest.fail("The asset.indexed event did not plan an archive.")
+        pytest.fail("The asset.indexed event did not complete a managed archive.")
 
     assert operation["from_path"] == "_inbox/report.txt"
     assert operation["to_path"] == "Documents/report.txt"
-    assert operation["status"] == "PLANNED"
+    assert operation["status"] == "COMMITTED"
     assert (
-        managed_vault.root / operation["from_path"]
+        managed_vault.root / operation["to_path"]
     ).read_bytes() == b"phase-two automation receipt"
-    assert not (managed_vault.root / operation["to_path"]).exists()
+    assert not (managed_vault.root / operation["from_path"]).exists()
 
 
 def test_outbox_is_idempotent_and_snapshot_restore_quarantines_historical_work(automation):

@@ -243,7 +243,7 @@ def prepare(conn, state, item_id, action, folder=None):
     return row, asset, relative
 
 
-def apply_item(state, item_id, action, *, folder=None, snapshot=None):
+def apply_item(state, item_id, action, *, folder=None, snapshot=None, actor="user_web"):
     with state.db.read() as conn:
         row, asset, target = prepare(conn, state, item_id, action, folder)
         if snapshot is not None and versions(row, asset, target) != snapshot:
@@ -257,6 +257,7 @@ def apply_item(state, item_id, action, *, folder=None, snapshot=None):
             options={"target_folder": target.parent.as_posix()},
             expected=(asset["updated_at"], asset["relative_path"]),
             strict_target=True,
+            actor=actor,
         )
         state.runner.notify()
     else:

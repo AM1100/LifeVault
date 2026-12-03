@@ -1,5 +1,5 @@
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -9,6 +9,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.cors import CORSMiddleware
 
 from app.api.v1 import (
+    activity,
     assets,
     auth,
     automations,
@@ -16,9 +17,11 @@ from app.api.v1 import (
     duplicates,
     feishu,
     folders,
+    health,
     inbox,
     jobs,
     models,
+    notifications,
     ocr,
     organize,
     search,
@@ -35,9 +38,13 @@ from app.core.middleware import SecurityHeadersMiddleware
 from app.core.path_guard import PathGuard
 from app.database.engine import Database
 from app.feishu.worker import Worker
+from app.health.maintenance import Maintenance
+from app.health.monitor import Monitor
 from app.inbox.ingest import InboxIngestService
 from app.indexer.runner import JobRunner
 from app.indexer.watch import WatchManager
+from app.notifications.outbox import Delivery
+from app.services.asset_operations import AssetOperations
 from app.services.backups import BackupService
 from app.services.source_policy import reconcile_policy
 
@@ -91,15 +98,31 @@ def create_app(config: Config | None = None) -> FastAPI:
                 db, guard, app.state.runner, inbox=app.state.inbox, config=config
             )
             app.state.feishu = Worker(db, config, guard, app.state.runner)
+            app.state.operations = AssetOperations(db, guard)
+            app.state.operations.recover()
+            app.state.monitor = Monitor(db, config, guard, app.state.runner, app.state.feishu)
+            app.state.maintenance = Maintenance(
+                app.state.operations, Delivery(db, config, app.state.feishu), app.state.monitor
+            )
+
+            @contextmanager
+            def restore_barrier():
+                with app.state.feishu.restore_barrier(), app.state.operations.restore_barrier():
+                    yield
+
             app.state.backups = BackupService(
-                db, config.backup_dir, guard, restore_barrier=app.state.feishu.restore_barrier
+                db, config.backup_dir, guard, restore_barrier=restore_barrier
             )
             app.state.runner.start()
             try:
                 app.state.watch.start()
                 try:
                     app.state.feishu.start()
-                    yield
+                    app.state.maintenance.start()
+                    try:
+                        yield
+                    finally:
+                        app.state.maintenance.stop()
                 finally:
                     app.state.feishu.stop()
                     app.state.watch.stop()
@@ -188,6 +211,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         auth,
         automations,
         sources,
+        activity,
         assets,
         search,
         tags,
@@ -197,9 +221,11 @@ def create_app(config: Config | None = None) -> FastAPI:
         duplicates,
         feishu,
         folders,
+        health,
         inbox,
         backups,
         models,
+        notifications,
         ocr,
         organize,
     ):
