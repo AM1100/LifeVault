@@ -6,7 +6,15 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from app.database.engine import utcnow
 from app.models.tables import settings
 
+FEISHU_DEFAULTS = {
+    "feishu_enabled_override": None,
+    "auto_archive_reply": True,
+    "save_text_as_note": False,
+    "max_return_file_mb": 20,
+}
+
 DEFAULTS = {
+    **FEISHU_DEFAULTS,
     "theme": "dark",
     "default_view_mode": "list",
     "exclude_patterns_global": [],

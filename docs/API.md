@@ -191,3 +191,57 @@ All endpoints are prefixed with `/api/v1`. OpenAPI spec is served at `/api/v1/op
 ## 9. Settings (`/api/v1/settings`)
 - `GET /api/v1/settings` — Returns non-sensitive runtime settings (theme default, allowed roots, max file size, indexer concurrency, app version).
 - `PATCH /api/v1/settings` — Updates editable user preferences (`theme`, `default_view_mode`, `exclude_patterns_global`).
+
+## 10. Proposed v0.3.0 Feishu admin API
+
+All routes use the existing admin session cookie and return `Cache-Control: no-store`. PATCH also requires `X-CSRF-Token`. Errors use the existing error envelope. Feishu delivers bot events over its outbound WebSocket connection.
+
+### `GET /api/v1/feishu/status`
+
+Returns HTTP 200 even when disabled or disconnected. Status reads local worker state and counters.
+
+```json
+{
+  "effective_enabled": true,
+  "state": "connected",
+  "deploy_enabled": true,
+  "app_id_configured": true,
+  "app_secret_configured": true,
+  "allowed_chat_count": 1,
+  "allowed_open_id_count": 1,
+  "last_connected_at": "2026-12-04T03:00:00Z",
+  "last_event_at": null,
+  "last_error_code": null,
+  "last_error_message": null,
+  "queued_events": 0
+}
+```
+
+`state` is one of `disabled`, `misconfigured`, `connecting`, `connected`, `reconnecting`, or `stopping`. Timestamps and last-error fields are nullable. Errors come from a fixed redacted mapping. Credential presence is reported exclusively through booleans. Allowlist values are represented by counts.
+
+### `GET /api/v1/feishu/settings` and `PATCH /api/v1/feishu/settings`
+
+Both return HTTP 200 with the four preferences below plus read-only `effective_enabled` and `deploy_enabled` booleans.
+
+```json
+{
+  "feishu_enabled_override": null,
+  "auto_archive_reply": true,
+  "save_text_as_note": false,
+  "max_return_file_mb": 20,
+  "effective_enabled": false,
+  "deploy_enabled": false
+}
+```
+
+PATCH accepts a nonempty subset of the four preference fields. `feishu_enabled_override` accepts true, false, or null. The other toggles accept booleans. `max_return_file_mb` accepts an integer from 1 to 30 inclusive in MiB. Unknown, read-only and credential fields receive 422. A validated PATCH persists all provided fields in one transaction and wakes the worker. The resulting connection state is reported separately by the status endpoint. Effective enable requires the env master switch, configured credentials, a nonempty chat allowlist, and an override other than false. The UI displays credential presence from the status response and edits the non-secret fields only.
+
+### `GET /api/v1/feishu/logs`
+
+Returns the standard paginated envelope ordered by `created_at DESC, id DESC`. Query parameters are `page` (default 1, range 1–1000), `page_size` (default 25, range 1–100), plus optional exact `direction`, `status`, and `intent` filters. Enum filters use the [database design](DATABASE.md#4-proposed-v030-feishu-migration) and the [fixed intent vocabulary](V0.3_BACKEND_BRIDGE_DESIGN.md#private-agy-bridge-contracts). Invalid filters receive 422.
+
+Each item exposes `id`, `direction`, `chat_id_masked`, `open_id_masked`, `message_type`, `intent`, `asset_id`, `filename`, `status`, `error_message`, and `created_at`. Intent, asset ID, filename, and error message may be null. The two masked IDs carry only the last four characters of sufficiently long Feishu identifiers, prefixed with `••••`, and otherwise return `••••`. Filenames are sanitized basenames. Error messages are selected by error code from a fixed set. Logs expose operational metadata only.
+
+### Private bridge routes
+
+The backend also calls `POST /feishu/intent` and `POST /feishu/qa` on the existing LAN-only AGY bridge. They use `X-Bridge-Token`, bounded JSON and the `structured_output` response envelope. The browser uses the Feishu admin endpoints above. See the [bridge schemas](V0.3_BACKEND_BRIDGE_DESIGN.md#private-agy-bridge-contracts) and [worker design](V0.3_BACKEND_BRIDGE_DESIGN.md#websocket-transport-and-placement) for request fields, behavior, and limits.

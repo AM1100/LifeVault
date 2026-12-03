@@ -1,6 +1,6 @@
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 
@@ -17,6 +17,10 @@ def env_bool(name: str, default: bool) -> bool:
     if value.lower() in {"false", "0", "no"}:
         return False
     raise ValueError(f"Invalid boolean for {name}")
+
+
+def env_ids(name: str) -> frozenset[str]:
+    return frozenset(os.getenv(name, "").replace(",", " ").split())
 
 
 def positive_int(name: str, default: int) -> int:
@@ -78,6 +82,12 @@ class Config:
     agy_bridge_url: str = ""
     agy_bridge_token: str = ""
     agy_timeout_seconds: int = 75
+    feishu_enabled: bool = False
+    feishu_app_id: str = ""
+    feishu_app_secret: str = field(default="", repr=False)
+    feishu_allowed_chat_ids: frozenset[str] = frozenset()
+    feishu_allowed_open_ids: frozenset[str] = frozenset()
+    feishu_web_base_url: str = ""
 
     def __post_init__(self) -> None:
         state = self.data_dir or self.db_path.parent
@@ -141,6 +151,12 @@ class Config:
             agy_bridge_url=os.getenv("LIFEVAULT_AGY_BRIDGE_URL", "").strip(),
             agy_bridge_token=os.getenv("LIFEVAULT_AGY_BRIDGE_TOKEN", ""),
             agy_timeout_seconds=positive_int("LIFEVAULT_AGY_TIMEOUT_SECONDS", 75),
+            feishu_enabled=env_bool("FEISHU_ENABLED", False),
+            feishu_app_id=os.getenv("FEISHU_APP_ID", "").strip(),
+            feishu_app_secret=os.getenv("FEISHU_APP_SECRET", ""),
+            feishu_allowed_chat_ids=env_ids("FEISHU_ALLOWED_CHAT_IDS"),
+            feishu_allowed_open_ids=env_ids("FEISHU_ALLOWED_OPEN_IDS"),
+            feishu_web_base_url=os.getenv("FEISHU_WEB_BASE_URL", "").strip(),
         )
 
     @property

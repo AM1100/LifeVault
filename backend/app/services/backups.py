@@ -4,7 +4,7 @@ import re
 import sqlite3
 import stat
 from collections.abc import Iterator
-from contextlib import closing, contextmanager, suppress
+from contextlib import closing, contextmanager, nullcontext, suppress
 from datetime import datetime
 from pathlib import Path
 from tempfile import mkstemp
@@ -127,10 +127,11 @@ def prepared_restore(
 
 
 class BackupService:
-    def __init__(self, db: Database, root: Path, guard: PathGuard):
+    def __init__(self, db: Database, root: Path, guard: PathGuard, *, restore_barrier=nullcontext):
         self.db = db
         self.root = root
         self.guard = guard
+        self.restore_barrier = restore_barrier
         self.lock = Lock()
 
     @contextmanager
@@ -224,7 +225,8 @@ class BackupService:
                     open_backup(directory, record["filename"]) as source,
                 ):
                     check_integrity(source)
-                    return self.restore_verified(source, directory)
+                    with self.restore_barrier():
+                        return self.restore_verified(source, directory)
             except (sqlite3.Error, OSError) as exc:
                 raise ApiError(
                     409, "BACKUP_RESTORE_FAILED", "The database backup could not be restored."
@@ -263,6 +265,14 @@ class BackupService:
                 raise
             with temporary_database(directory) as (temporary, candidate):
                 prepared_restore(source, live, candidate)
+                with candidate:
+                    candidate.execute("DELETE FROM feishu_sessions")
+                    candidate.execute(
+                        "UPDATE feishu_events SET payload_json=NULL, effect_ref_json=NULL, "
+                        "status='needs_review', finished_at=CURRENT_TIMESTAMP, "
+                        "updated_at=CURRENT_TIMESTAMP, lease_until=NULL, error_code='FEISHU_RESTORED' "
+                        "WHERE status IN ('queued','retry_wait','processing')"
+                    )
                 staged_db = Database(Path(f"/proc/self/fd/{directory}") / temporary)
                 try:
                     reconcile_policy(staged_db, self.guard)

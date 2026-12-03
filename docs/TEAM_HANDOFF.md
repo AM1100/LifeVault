@@ -1,16 +1,14 @@
-# LifeVault v0.1.0 — Team Handoff Log
+# LifeVault v0.3.0 — 团队交接记录（Handoff）
 
-## 2026-12-03 — Phase 0 → Phase 1/2 Handoff (From: Gemini)
-- Established contracts in `AGENTS.md`, `docs/API.md`, `docs/DATABASE.md`, `docs/SECURITY.md`, `docs/SEARCH.md`, `docs/UI.md`, `docs/DECISIONS.md`.
-- Dispatched Phase 1 (`backend/**`) to Chatgpt and Phase 0/1 QA plan (`docs/QA_PLAN.md`, `docs/TESTING.md`, `docs/BUG_TRACKER.md`) to Deepseek.
+## Phase 0 交接契约（Gemini → GPT → DeepSeek → User）
 
-## 2026-12-03 — Phase 1/2/3 → Phase 4/5 Handoff (From: Gemini)
-- Verified Chatgpt's backend (`27/27 pytest`, `ruff` clean) and Gemini's frontend (`ESLint`, `Vitest 3/3`, `tsc -b && vite build`).
-- Live full-stack integration (`:5173` ↔ `:8000`) passed end-to-end against `/home/yang/LifeVault-Test` (10/10 files indexed, all Chinese 2-char & 1-char searches <3ms).
-- Dispatched Deepseek's security/API findings (`LV-001`..`LV-007`) + `backend/Dockerfile` to Chatgpt.
-
-## 2026-12-03 — Phase 4/5 → Phase 6 Final Acceptance (From: Gemini)
-- Verified Chatgpt's security hardening (`36/36 pytest`, `ruff` clean) and `docker compose config`.
-- Dispatched independent acceptance/security/performance suite (`tests/test_qa_acceptance.py`, `docs/QA_REPORT.md`, `docs/PERFORMANCE_REPORT.md`) to Deepseek.
-- Deepseek verified `17/17` acceptance tests green, `150.3–153.9 MB` RSS, `3.68–8.03 ms` search P95, and `0` open P0/P1 defects.
-- Final v0.1.0 release committed on `main` (local only, not pushed).
+1. **Gemini → GPT（已交接）**
+   - 小主机实测：`open.feishu.cn -> 198.18.5.134`（OpenClash Fake-IP `198.18.0.0/15`），HTTPS 200 可达。
+   - 架构决策：飞书长连接作为 `lifevault-backend` 内置后台守护线程运行（共享 SQLite WAL 与 `JobRunner`，零额外容器内存）。
+   - 安全红线：严禁将 `FEISHU_APP_SECRET` 写入任何代码、文档、日志或 API 响应。
+2. **GPT → Gemini & DeepSeek（进行中）**
+   - 待 GPT 完成 `docs/DATABASE.md`（Alembic `0005`）与 `docs/API.md`（`/api/v1/feishu/*`、`POST /feishu/intent`、`POST /feishu/qa`）。
+3. **DeepSeek 评审（下一顺位）**
+   - 收到 GPT 设计后，独立评审白名单越权、事件幂等、Fake-IP SSRF 边界、大文件流控、提示词注入、只读源保护与测试隔离，输出 `docs/QA_V0.3_REPORT.md`（Phase 0 QA 清单）。
+4. **Phase 0 停步审批**
+   - 三方 Phase 0 文档齐备后立即停步，向用户汇报并等待批准，再进入 Phase 1（GPT 后端）→ Phase 2（GPT Bridge 扩展）→ Phase 3（Gemini 亲自实现前端）→ Phase 4（DeepSeek 独立 QA + 真实小主机验收）。

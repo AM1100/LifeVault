@@ -1,0 +1,709 @@
+import json
+import os
+import re
+from contextlib import contextmanager
+from datetime import timedelta
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryFile
+from urllib.parse import urlsplit
+from uuid import NAMESPACE_URL, uuid5
+
+from PIL import Image, UnidentifiedImageError
+from sqlalchemy import func, or_, select
+from starlette.datastructures import UploadFile
+
+from app.core.errors import ApiError
+from app.database.engine import utcnow
+from app.feishu import store
+from app.feishu.contracts import command, grounded, safe_text
+from app.feishu.transport import FeishuUnavailable, Oversize
+from app.models.tables import asset_contents, assets, data_sources, index_jobs, organize_logs
+from app.repositories.assets import asset_query, asset_row
+from app.repositories.settings import preferences
+from app.search.engine import search
+from app.search.tokenizer import query_tokens
+from app.services.assets import open_original
+from app.services.organize import MOVE_ACTIONS, move_asset, safe_parts
+from app.services.uploads import save_uploads, target_directory, upload_name, verify_destination
+
+INBOX = "_inbox"
+MIB = 1024 * 1024
+IMAGE_LIMIT = 10_000_000
+FILE_LIMIT = 30_000_000
+LINK = re.compile(r"(?:https?://|www\.)[^\s]+|<[^>]+>", re.IGNORECASE)
+SENSITIVE_TEXT = re.compile(
+    r"(?i)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:credentials|secret|token|password|api[_-]?key)"
+    r"\s*[:=]\s*[^\s]+|sk-[A-Za-z0-9_-]{12,})"
+)
+
+
+def text_only(value, maximum=240):
+    return LINK.sub("", safe_text(value, maximum))
+
+
+def display_filename(asset):
+    return text_only(asset["filename"], 255)
+
+
+def web_origin(value):
+    try:
+        url = urlsplit(value)
+        if (
+            url.scheme in {"http", "https"}
+            and url.hostname
+            and not url.username
+            and not url.password
+            and not url.query
+            and not url.fragment
+            and url.path in ("", "/")
+            and url.port != 0
+            and not any(char.isspace() or char == "\\" for char in value)
+        ):
+            return value.rstrip("/")
+    except ValueError:
+        pass
+    return ""
+
+
+def image_type(descriptor):
+    try:
+        with Image.open(descriptor) as image:
+            if image.width * image.height > 24_000_000 or max(image.size) > (
+                2000 if image.format == "GIF" else 12000
+            ):
+                return None
+            return {
+                "PNG": ".png",
+                "JPEG": ".jpg",
+                "WEBP": ".webp",
+                "GIF": ".gif",
+                "BMP": ".bmp",
+                "TIFF": ".tiff",
+                "ICO": ".ico",
+            }.get(image.format)
+    except (OSError, UnidentifiedImageError, Image.DecompressionBombError):
+        return None
+    finally:
+        descriptor.seek(0)
+
+
+class Assistant:
+    def __init__(self, worker):
+        self.worker = worker
+        self.db = worker.db
+        self.guard = worker.guard
+        self.transport = worker.transport
+        self.runner = worker.runner
+
+    def reply(self, row, message, *, kind="text", purpose="main"):
+        if not self.worker.permitted(row):
+            raise FeishuUnavailable("FEISHU_DISABLED")
+        if not row["message_id"]:
+            return None
+        with self.db.write() as conn:
+            store.change(conn, row, effect_state="replying")
+        return self.transport.reply(
+            row["message_id"],
+            kind,
+            {"text": message} if kind == "text" else message,
+            str(uuid5(NAMESPACE_URL, f"lifevault:feishu:{row['id']}:{purpose}")),
+        )
+
+    def read_settings(self):
+        with self.db.read() as conn:
+            return preferences(conn)
+
+    @contextmanager
+    def live_file(self, asset_id):
+        with self.db.read() as conn:
+            row = asset_row(conn, asset_id)
+            descriptor = open_original(conn, self.guard, row)
+        with descriptor:
+            info = os.fstat(descriptor.fileno())
+            metadata = json.loads(row["metadata_json"])
+            if (
+                info.st_size != row["size_bytes"]
+                or info.st_mtime_ns != row["mtime_ns"]
+                or metadata.get("_ctime_ns") not in (None, info.st_ctime_ns)
+            ):
+                raise FeishuUnavailable("FEISHU_FILE_CHANGED")
+            yield row, descriptor
+
+    def lookup(self, query=None):
+        with self.db.read() as conn:
+            if query is None:
+                ids = list(
+                    conn.scalars(
+                        asset_query()
+                        .with_only_columns(assets.c.id)
+                        .order_by(assets.c.modified_at.desc(), assets.c.id)
+                        .limit(18)
+                    )
+                )
+            else:
+                data = search(
+                    conn,
+                    query[:256],
+                    [data_sources.c.enabled.is_(True)],
+                    1,
+                    18,
+                    self.guard.upload_root,
+                    mode="keyword",
+                )
+                ids = [item["asset"]["id"] for item in data["items"]]
+        result = []
+        for identifier in ids:
+            try:
+                with self.live_file(identifier) as (row, _):
+                    result.append(row)
+            except (ApiError, FeishuUnavailable, OSError):
+                pass
+            if len(result) == 9:
+                break
+        return result
+
+    def list_candidates(self, row, matches, *, fallback=False):
+        prefix = "AI 暂不可用，以下为本地关键词结果。\n" if fallback else ""
+        text = "\n".join(f"{i}. {display_filename(item)}" for i, item in enumerate(matches, 1))
+        reply_id = self.reply(
+            row, prefix + (f"{text}\n回复编号获取文件。" if text else "未找到可用文件。")
+        )
+        with self.db.write() as conn:
+            session = store.session(conn, row)
+            store.save_session(
+                conn,
+                row,
+                revision=session.get("revision", 0) + 1,
+                candidate_asset_ids_json=json.dumps([match["id"] for match in matches]),
+                candidate_reply_message_id=reply_id,
+                candidates_expire_at=utcnow() + timedelta(minutes=15),
+            )
+
+    def link(self, asset):
+        origin = web_origin(self.worker.config.feishu_web_base_url)
+        return f"{origin}/assets/{asset['id']}" if origin else ""
+
+    def send_asset(self, row, identifier, settings):
+        try:
+            with self.live_file(identifier) as (asset, descriptor):
+                size = os.fstat(descriptor.fileno()).st_size
+                maximum = min(settings["max_return_file_mb"] * MIB, FILE_LIMIT)
+                filename = display_filename(asset)
+                if size == 0 or size > maximum:
+                    summary = text_only(asset["summary"] or asset["suggested_summary"] or "")
+                    link = self.link(asset)
+                    if size == 0:
+                        description = f"{filename} 是空文件。"
+                    else:
+                        description = f"{filename}（{size / MIB:.1f} MiB）超过回传上限。"
+                    self.reply(
+                        row,
+                        "\n".join(
+                            filter(
+                                None,
+                                (
+                                    description,
+                                    summary,
+                                    link or "请在 LifeVault 网页查找该文件。",
+                                ),
+                            )
+                        ),
+                    )
+                    return asset
+                image = (
+                    asset["category"] == "images"
+                    and size <= IMAGE_LIMIT
+                    and image_type(descriptor) is not None
+                )
+                if not self.worker.permitted(row):
+                    raise FeishuUnavailable("FEISHU_DISABLED")
+                key = self.transport.upload(descriptor, filename or "file", size, image=image)
+        except (ApiError, FileNotFoundError):
+            self.reply(row, "文件暂不可用，请重新搜索。")
+            return None
+        with self.live_file(identifier):
+            kind = "image" if image else "file"
+            self.reply(row, {f"{kind}_key": key}, kind=kind)
+        return asset
+
+    def select(self, row, payload, session, index, settings):
+        ids = json.loads(session.get("candidate_asset_ids_json", "[]"))
+        expires = session.get("candidates_expire_at")
+        parent = payload.get("parent_id")
+        if (
+            not expires
+            or expires <= utcnow()
+            or index > len(ids)
+            or (parent and parent != session["candidate_reply_message_id"])
+        ):
+            self.reply(row, "候选列表已失效，请重新搜索或回复「最近」。")
+            return None
+        return self.send_asset(row, ids[index - 1], settings)
+
+    def archive_action(self, row, payload, session, *, undo):
+        try:
+            if undo:
+                move_id = session.get("last_archive_log_id")
+                identifier = session.get("last_action_asset_id")
+                if not move_id or not identifier:
+                    raise ValueError
+                with self.db.read() as conn:
+                    recent_move = conn.scalar(
+                        select(organize_logs.c.id).where(
+                            organize_logs.c.id == move_id,
+                            organize_logs.c.created_at >= utcnow() - timedelta(hours=24),
+                        )
+                    )
+                if not recent_move:
+                    raise ValueError
+                options = {"action": "undo", "expected_move_id": move_id}
+            else:
+                action = json.loads(session.get("pending_action_json") or "null")
+                expires = session.get("pending_expires_at")
+                if (
+                    not action
+                    or not expires
+                    or expires <= utcnow()
+                    or action["revision"] != session["revision"]
+                    or (payload.get("parent_id") and payload["parent_id"] != action["reply_id"])
+                ):
+                    raise ValueError
+                identifier = action["asset_id"]
+                with self.db.read() as conn:
+                    candidate = asset_row(conn, identifier)
+                    if (
+                        candidate["updated_at"].isoformat() != action["updated_at"]
+                        or candidate["directory"] != INBOX
+                    ):
+                        raise ValueError
+                options = {
+                    "action": "accept_review",
+                    "expected": (candidate["updated_at"], candidate["relative_path"]),
+                }
+            if not self.worker.permitted(row):
+                return None
+            with self.db.write() as conn:
+                store.change(conn, row, effect_state="prepared")
+            moved = move_asset(self.db, self.guard, identifier, **options)
+            self.runner.notify()
+        except (ApiError, ValueError):
+            self.reply(row, "没有可执行的归档操作，请在 LifeVault 网页检查。")
+            return None
+        with self.db.write() as conn:
+            log_id = conn.scalar(
+                select(organize_logs.c.id)
+                .where(
+                    organize_logs.c.asset_id == identifier,
+                    organize_logs.c.action.in_(MOVE_ACTIONS),
+                    organize_logs.c.to_path == moved["relative_path"],
+                )
+                .order_by(organize_logs.c.created_at.desc(), organize_logs.c.id.desc())
+                .limit(1)
+            )
+            store.save_session(
+                conn,
+                row,
+                pending_action_json=None,
+                pending_expires_at=None,
+                last_action_asset_id=None if undo else identifier,
+                last_archive_log_id=None if undo else log_id,
+            )
+        self.reply(row, "已撤销归档。" if undo else "已归档。")
+        return moved
+
+    def publish(self, row, session, payload, note=None):
+        if not self.worker.permitted(row) or self.guard.upload_root is None:
+            self.reply(row, "托管收件箱未启用。")
+            return False
+        kind = row["message_type"]
+        maximum = min(self.worker.config.max_bytes, IMAGE_LIMIT if kind == "image" else FILE_LIMIT)
+        with self.db.write() as conn:
+            store.change(conn, row, effect_state="prepared")
+        try:
+            if note is not None:
+                self.save_inbox(row, session, BytesIO(note.encode()), "飞书笔记.md", maximum)
+            else:
+                with target_directory(self.guard, INBOX) as (root_fd, directory_fd):
+                    verify_destination(self.guard, root_fd, directory_fd, INBOX)
+                    with TemporaryFile(dir=f"/proc/self/fd/{directory_fd}") as staged:
+                        with self.transport.download(
+                            row["message_id"], payload["key"], kind, maximum
+                        ) as chunks:
+                            total = 0
+                            for chunk in chunks:
+                                total += len(chunk)
+                                if total > maximum:
+                                    raise Oversize
+                                staged.write(chunk)
+                        if not total:
+                            raise FeishuUnavailable("FEISHU_EMPTY_ATTACHMENT")
+                        staged.seek(0)
+                        if kind == "image":
+                            extension = image_type(staged)
+                            if extension is None:
+                                self.reply(row, "图片格式或分辨率不受支持。")
+                                return False
+                            name = f"飞书图片{extension}"
+                        else:
+                            name = payload.get("name") or "飞书附件"
+                        self.save_inbox(row, session, staged, name, maximum)
+        except Oversize:
+            self.reply(row, "附件超过收件箱接收上限。")
+            return False
+        self.runner.notify()
+        self.reply(row, "已保存到 LifeVault 收件箱，正在索引。")
+        with self.db.write() as conn:
+            store.change(
+                conn,
+                row,
+                status="retry_wait",
+                effect_state="applied",
+                next_attempt_at=utcnow() + timedelta(seconds=2),
+                lease_until=None,
+            )
+        return True
+
+    def save_inbox(self, row, session, stream, name, maximum):
+        original = Path(upload_name(name))
+        short_stem = original.stem.encode()[:160].decode(errors="ignore") or "附件"
+        extension = original.suffix.encode()[:40].decode(errors="ignore")
+        unique_name = f"{short_stem}-{row['id'][:12]}{extension}"
+
+        def record(conn, source_id, job_id, files):
+            store.change(
+                conn,
+                row,
+                effect_state="applied",
+                payload_json=None,
+                effect_ref_json=json.dumps(
+                    {
+                        "source_id": source_id,
+                        "scan_id": job_id,
+                        "relative": files[0].relative_path,
+                        "session_revision": session.get("revision", 0),
+                        "intent": "save_note"
+                        if row["message_type"] == "text"
+                        else "receive_attachment",
+                    }
+                ),
+            )
+
+        if not self.worker.permitted(row):
+            raise FeishuUnavailable("FEISHU_DISABLED")
+        save_uploads(
+            self.db,
+            self.guard,
+            maximum,
+            [UploadFile(stream, filename=unique_name)],
+            INBOX,
+            after_publish=record,
+        )
+
+    def follow_up(self, row, session, settings):
+        reference = json.loads(row["effect_ref_json"])
+        with self.db.read() as conn:
+            candidates = (
+                conn.execute(
+                    asset_query()
+                    .where(
+                        assets.c.source_id == reference["source_id"],
+                        or_(
+                            assets.c.relative_path == reference["relative"],
+                            assets.c.id.in_(
+                                select(organize_logs.c.asset_id).where(
+                                    organize_logs.c.from_path == reference["relative"],
+                                    organize_logs.c.created_at >= row["received_at"],
+                                )
+                            ),
+                        ),
+                    )
+                    .limit(2)
+                )
+                .mappings()
+                .all()
+            )
+            asset = candidates[0] if len(candidates) == 1 else None
+            log = None
+            if asset and asset["organize_status"] == "auto_organized":
+                log = (
+                    conn.execute(
+                        select(organize_logs)
+                        .where(
+                            organize_logs.c.asset_id == asset["id"],
+                            organize_logs.c.action == "auto_move",
+                            organize_logs.c.from_path == reference["relative"],
+                            organize_logs.c.to_path == asset["relative_path"],
+                        )
+                        .order_by(organize_logs.c.created_at.desc())
+                        .limit(1)
+                    )
+                    .mappings()
+                    .first()
+                )
+        fresh = session.get("revision", 0) == reference["session_revision"]
+        if log:
+            if fresh:
+                with self.db.write() as conn:
+                    store.save_session(
+                        conn, row, last_action_asset_id=asset["id"], last_archive_log_id=log["id"]
+                    )
+            if settings["auto_archive_reply"]:
+                self.reply(
+                    row,
+                    f"已归档 {display_filename(asset)}。"
+                    + (" 回复「撤销」可移回收件箱。" if fresh else ""),
+                    purpose="archive",
+                )
+        elif asset and asset["organize_status"] == "pending_review" and asset["suggested_folder"]:
+            suggested = asset["suggested_folder"]
+            try:
+                parts = safe_parts(suggested, settings["ai_max_folder_depth"])
+                fresh = fresh and bool(parts) and parts[0] in settings["managed_top_folders"]
+            except ApiError:
+                fresh = False
+            reply_id = self.reply(
+                row,
+                (
+                    f"建议归档到 {text_only(suggested)}。回复「确认」采纳。"
+                    if fresh
+                    else "归档建议已就绪，请在网页审核。"
+                ),
+                purpose="review",
+            )
+            if fresh:
+                with self.db.write() as conn:
+                    revision = session.get("revision", 0) + 1
+                    store.save_session(
+                        conn,
+                        row,
+                        revision=revision,
+                        pending_action_json=json.dumps(
+                            {
+                                "asset_id": asset["id"],
+                                "updated_at": asset["updated_at"].isoformat(),
+                                "revision": revision,
+                                "reply_id": reply_id,
+                            }
+                        ),
+                        pending_expires_at=utcnow() + timedelta(minutes=10),
+                    )
+        elif row["received_at"] + timedelta(minutes=5) > utcnow() and (
+            asset is None
+            or (
+                asset["organize_status"] == "unorganized"
+                and settings["ai_organize_enabled"]
+                and self.runner.agy.configured
+            )
+        ):
+            with self.db.write() as conn:
+                store.change(
+                    conn,
+                    row,
+                    status="retry_wait",
+                    next_attempt_at=utcnow() + timedelta(seconds=4),
+                    lease_until=None,
+                )
+            return
+        store.finish(self.db, row, "completed", intent=reference["intent"], asset=asset)
+
+    def answer(self, row, question, query, matches, model):
+        snippets = []
+        references = {}
+        terms = query_tokens(query)
+        for match in matches[:3]:
+            try:
+                with self.live_file(match["id"]) as (asset, _), self.db.read() as conn:
+                    content = (
+                        conn.execute(
+                            select(asset_contents).where(asset_contents.c.asset_id == asset["id"])
+                        )
+                        .mappings()
+                        .first()
+                    )
+                    if not content:
+                        continue
+                    pages = json.loads(content["pages_json"] or "[]")
+                    samples = [
+                        (page.get("page"), page.get("text", ""))
+                        for page in pages
+                        if isinstance(page, dict)
+                    ] or [(None, content["raw_text"] or "")]
+                    samples.sort(
+                        key=lambda item: sum(term in item[1].casefold() for term in terms),
+                        reverse=True,
+                    )
+                    for page, sample in samples[:2]:
+                        position = next(
+                            (
+                                sample.casefold().find(term)
+                                for term in terms
+                                if term in sample.casefold()
+                            ),
+                            0,
+                        )
+                        excerpt = safe_text(sample[max(0, position - 100) :], 600)
+                        if not excerpt or SENSITIVE_TEXT.search(excerpt):
+                            continue
+                        identifier = f"S{len(snippets) + 1}"
+                        snippets.append({"id": identifier, "text": excerpt})
+                        references[identifier] = (asset, page)
+            except (ApiError, FeishuUnavailable, OSError):
+                continue
+        if not snippets:
+            self.reply(row, "现有文件中没有足够证据回答。")
+            return
+        result = self.runner.agy.feishu_qa(model, {"question": question, "snippets": snippets})
+        claims = grounded(result, {item["id"]: item["text"] for item in snippets})
+        lines = []
+        try:
+            for claim in claims:
+                sources = []
+                for citation in claim.citations:
+                    asset, page = references[citation.snippet_id]
+                    with self.live_file(asset["id"]) as (live, _):
+                        if live["updated_at"] != asset["updated_at"]:
+                            raise FeishuUnavailable("FEISHU_FILE_CHANGED")
+                    sources.append(
+                        f"{display_filename(asset)}"
+                        + (f" 第 {page} 页" if page else "")
+                        + (f" {self.link(asset)}" if self.link(asset) else "")
+                    )
+                text = text_only(claim.text)
+                if text and not SENSITIVE_TEXT.search(text):
+                    lines.append(f"{text}\n出处 {'、'.join(dict.fromkeys(sources))}")
+        except (ApiError, FeishuUnavailable, OSError):
+            lines = []
+        self.reply(row, "\n".join(lines) if lines else "现有文件中没有足够证据回答。")
+
+    def handle_text(self, row, payload, session, settings):
+        text = payload["text"]
+        intent, argument = command(text)
+        if intent == "save_note":
+            if settings["save_text_as_note"]:
+                return intent, None, self.publish(row, session, payload, note=argument), False
+            self.reply(row, "飞书笔记保存未启用。")
+        elif intent == "system_status":
+            with self.db.read() as conn:
+                pending = store.count_pending(conn)
+                jobs = conn.scalar(
+                    select(func.count())
+                    .select_from(index_jobs)
+                    .where(index_jobs.c.status.in_(("pending", "scanning", "parsing")))
+                )
+            self.reply(
+                row,
+                f"LifeVault 飞书助手在线。待处理飞书消息 {max(0, pending - 1)}，运行或等待的后台任务 {jobs}。",
+            )
+        elif intent == "recent_files":
+            self.list_candidates(row, self.lookup())
+        elif intent == "select_candidate":
+            return intent, self.select(row, payload, session, argument, settings), False, False
+        elif intent in {"confirm_pending", "undo_last"}:
+            result = self.archive_action(row, payload, session, undo=intent == "undo_last")
+            return intent, result, False, False
+        elif intent == "reset_session":
+            with self.db.write() as conn:
+                store.save_session(
+                    conn,
+                    row,
+                    candidate_asset_ids_json="[]",
+                    candidate_reply_message_id=None,
+                    candidates_expire_at=None,
+                    turn_summaries_json="[]",
+                    pending_action_json=None,
+                    pending_expires_at=None,
+                    last_action_asset_id=None,
+                    last_archive_log_id=None,
+                    revision=session.get("revision", 0) + 1,
+                )
+            self.reply(row, "已清空当前会话。")
+        else:
+            return self.handle_natural(row, session, text, settings)
+        return intent, None, False, False
+
+    def handle_natural(self, row, session, text, settings):
+        model = settings["agy_model"]
+        try:
+            decision = self.runner.agy.feishu_intent(
+                model,
+                {
+                    "text": text,
+                    "candidate_count": len(
+                        json.loads(session.get("candidate_asset_ids_json", "[]"))
+                    ),
+                    "has_pending_action": bool(session.get("pending_action_json")),
+                    "recent_turns": json.loads(session.get("turn_summaries_json", "[]"))[-3:],
+                },
+            )
+            intent = decision.intent
+            if intent in {"search_and_send", "qa_with_citations"}:
+                matches = self.lookup(decision.query)
+                if intent == "qa_with_citations":
+                    self.answer(row, text, decision.query, matches, model)
+                else:
+                    exact = [
+                        asset
+                        for asset in matches
+                        if (
+                            asset["filename"].casefold() in text.casefold()
+                            or (
+                                len(Path(asset["filename"]).stem) >= 2
+                                and Path(asset["filename"]).stem.casefold() in text.casefold()
+                            )
+                        )
+                    ]
+                    if (
+                        len(matches) == 1
+                        and len(exact) == 1
+                        and re.search(
+                            r"回传|发送|发给我|发我|下载|send (?:me|the)", text, re.IGNORECASE
+                        )
+                    ):
+                        return intent, self.send_asset(row, exact[0]["id"], settings), False, False
+                    self.list_candidates(row, matches)
+            elif intent == "recent_files":
+                self.list_candidates(row, self.lookup())
+            else:
+                self.reply(
+                    row,
+                    {
+                        "select_candidate": "请回复候选文件的编号。",
+                        "undo_last": "请回复「撤销」执行。",
+                        "confirm_pending": "请回复「确认」执行。",
+                        "system_status": "LifeVault 飞书助手在线。",
+                        "save_note": "请回复「保存笔记」并附上要保存的文本。",
+                    }[intent],
+                )
+            return intent, None, False, False
+        except ApiError:
+            self.list_candidates(row, self.lookup(text), fallback=True)
+            return "search_and_send", None, False, True
+
+    def dispatch(self, row):
+        if not self.worker.permitted(row):
+            store.finish(self.db, row, "rejected")
+            return
+        with self.db.read() as conn:
+            session = store.session(conn, row)
+            settings = preferences(conn)
+        if row["effect_ref_json"] and row["effect_state"] == "applied":
+            self.follow_up(row, session, settings)
+            return
+        payload = json.loads(row["payload_json"])
+        if row["message_type"] == "text":
+            intent, asset, waiting, fallback = self.handle_text(row, payload, session, settings)
+        else:
+            intent, asset, fallback = "receive_attachment", None, False
+            waiting = self.publish(row, session, payload)
+        if waiting:
+            return
+        status = "fallback" if fallback else "completed"
+        if intent != "reset_session":
+            with self.db.write() as conn:
+                latest = store.session(conn, row)
+                turns = json.loads(latest.get("turn_summaries_json", "[]"))
+                store.save_session(
+                    conn, row, turn_summaries_json=json.dumps([*turns, f"{intent}: {status}"][-3:])
+                )
+        store.finish(self.db, row, status, intent=intent, asset=asset)

@@ -170,7 +170,7 @@ def log_payload(log):
     return {**log, "created_at": timestamp(log["created_at"])}
 
 
-def choose_undo(conn, row, depth):
+def choose_undo(conn, row, depth, expected_move_id=None):
     latest = (
         conn.execute(
             select(organize_logs)
@@ -185,21 +185,37 @@ def choose_undo(conn, row, depth):
         .mappings()
         .first()
     )
-    if latest is None or latest["action"] == "undo" or latest["to_path"] != row["relative_path"]:
+    if (
+        latest is None
+        or latest["action"] == "undo"
+        or latest["to_path"] != row["relative_path"]
+        or (expected_move_id is not None and latest["id"] != expected_move_id)
+    ):
         raise ApiError(409, "NOTHING_TO_UNDO", "There is no current move to undo.")
     parts = safe_parts(latest["from_path"], depth + 1)
     return parts[:-1], parts[-1]
 
 
-def move_asset(db, guard, asset_id, *, action, options=None, expected=None, job_id=None):
+def move_asset(
+    db,
+    guard,
+    asset_id,
+    *,
+    action,
+    options=None,
+    expected=None,
+    job_id=None,
+    expected_move_id=None,
+):
     options = options or {}
     try:
         with ExitStack() as handles, ExitStack() as rollback:
             with db.write() as conn:
                 row = managed_asset(conn, guard, asset_id)
-                if job_id is not None and (
-                    jobs.row(conn, job_id)["status"] not in jobs.RUNNING
-                    or (row["updated_at"], row["relative_path"]) != expected
+                if (
+                    job_id is not None and jobs.row(conn, job_id)["status"] not in jobs.RUNNING
+                ) or (
+                    expected is not None and (row["updated_at"], row["relative_path"]) != expected
                 ):
                     raise ApiError(
                         409, "ORGANIZE_ASSET_CHANGED", "The asset changed during analysis."
@@ -207,7 +223,7 @@ def move_asset(db, guard, asset_id, *, action, options=None, expected=None, job_
                 settings = preferences(conn)
                 depth = settings["ai_max_folder_depth"]
                 if action == "undo":
-                    directories, filename = choose_undo(conn, row, depth)
+                    directories, filename = choose_undo(conn, row, depth, expected_move_id)
                 else:
                     folder = options.get("target_folder", row["suggested_folder"])
                     if not folder:

@@ -15,6 +15,7 @@ from pydantic import (
 
 from app.core.errors import ApiError
 from app.core.organize_paths import path_parts
+from app.feishu.contracts import QAOutput, intent_output
 
 ShortTag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=24)]
 
@@ -83,6 +84,8 @@ class AgyClient:
                 raise ValueError
             return json.loads(raw)
         except HTTPError as exc:
+            if exc.code == 503:
+                raise ApiError(503, "AGY_UNAVAILABLE", "The AGY bridge is unavailable.") from exc
             if exc.code == 504:
                 raise ApiError(504, "AGY_TIMEOUT", "The AGY bridge timed out.") from exc
             raise ApiError(
@@ -107,6 +110,19 @@ class AgyClient:
             raise ApiError(
                 502, "AGY_INVALID_RESPONSE", "The AGY bridge did not return a valid suggestion."
             ) from exc
+
+    def feishu_intent(self, model, context):
+        return self.feishu_output("/feishu/intent", model, context, intent_output.validate_python)
+
+    def feishu_qa(self, model, context):
+        return self.feishu_output("/feishu/qa", model, context, QAOutput.model_validate)
+
+    def feishu_output(self, path, model, context, validate):
+        data = self.request(path, {**context, "model": model}, timeout=min(self.timeout, 50))
+        try:
+            return validate(data["structured_output"])
+        except (KeyError, TypeError, ValidationError) as exc:
+            raise ApiError(502, "AGY_INVALID_RESPONSE", "Invalid AGY response.") from exc
 
     def health(self):
         try:

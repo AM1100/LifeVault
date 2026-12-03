@@ -4,6 +4,7 @@ import { FolderPlus, Play, Trash2, Sun, Moon, Shield, KeyRound, DatabaseBackup, 
 import { api } from '@/lib/api'
 import { formatBytes, formatDateTime } from '@/lib/format'
 import { OrganizeSettingsPanel } from '@/components/ui/OrganizeSettingsPanel'
+import { FeishuSettingsPanel } from '@/components/ui/FeishuSettingsPanel'
 import { useTheme } from '@/hooks/useTheme'
 import { useToast } from '@/hooks/useToast'
 import {
@@ -406,6 +407,9 @@ export function SettingsPage() {
         <ErrorState title="无法加载智能整理设置" message={settingsQuery.error.message} onRetry={() => void settingsQuery.refetch()} />
       )}
       {settingsQuery.data && <OrganizeSettingsPanel settings={settingsQuery.data} />}
+
+      {/* Feishu Assistant */}
+      <FeishuSettingsPanel />
 
       {/* System Runtime Info */}
       {settingsQuery.data && (

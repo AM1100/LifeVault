@@ -9,6 +9,10 @@ import type {
   DataSource,
   DataSourceListResponse,
   DuplicatesResponse,
+  FeishuAuditLog,
+  FeishuSettings,
+  FeishuSettingsPatch,
+  FeishuStatus,
   FolderTreeResponse,
   HealthResponse,
   IndexJob,
@@ -342,5 +346,17 @@ export const api = {
         method: 'PATCH',
         body: JSON.stringify(payload),
       }),
+  },
+
+  feishu: {
+    status: () => request<FeishuStatus>('/feishu/status'),
+    settings: () => request<FeishuSettings>('/feishu/settings'),
+    updateSettings: (payload: FeishuSettingsPatch) =>
+      request<FeishuSettings>('/feishu/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }),
+    logs: (params: { page?: number; page_size?: number; direction?: string; status?: string; intent?: string } = {}) =>
+      request<PaginatedResponse<FeishuAuditLog>>(`/feishu/logs${toQuery(params)}`),
   },
 }

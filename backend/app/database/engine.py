@@ -92,7 +92,13 @@ class Database:
             yield connection
 
     @contextmanager
-    def write(self) -> Iterator[Connection]:
+    def write(self, *, busy_timeout: int | None = None) -> Iterator[Connection]:
         with self.connect_access(), self.engine.begin() as connection:
-            connection.exec_driver_sql("BEGIN IMMEDIATE")
-            yield connection
+            if busy_timeout is not None:
+                connection.exec_driver_sql(f"PRAGMA busy_timeout={int(busy_timeout)}")
+            try:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                yield connection
+            finally:
+                if busy_timeout is not None:
+                    connection.exec_driver_sql("PRAGMA busy_timeout=5000")

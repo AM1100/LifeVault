@@ -13,6 +13,7 @@ from app.api.v1 import (
     auth,
     backups,
     duplicates,
+    feishu,
     folders,
     jobs,
     models,
@@ -31,6 +32,7 @@ from app.core.errors import ApiError
 from app.core.middleware import SecurityHeadersMiddleware
 from app.core.path_guard import PathGuard
 from app.database.engine import Database
+from app.feishu.worker import Worker
 from app.indexer.runner import JobRunner
 from app.indexer.watch import WatchManager
 from app.services.backups import BackupService
@@ -77,17 +79,22 @@ def create_app(config: Config | None = None) -> FastAPI:
             app.state.config = config
             app.state.db = db
             app.state.guard = guard
-            app.state.backups = BackupService(db, config.backup_dir, guard)
             app.state.auth = Auth(db, config)
             app.state.auth.bootstrap()
             app.state.runner = JobRunner(db, config, guard)
             app.state.watch = WatchManager(db, guard, app.state.runner)
+            app.state.feishu = Worker(db, config, guard, app.state.runner)
+            app.state.backups = BackupService(
+                db, config.backup_dir, guard, restore_barrier=app.state.feishu.restore_barrier
+            )
             app.state.runner.start()
             try:
                 app.state.watch.start()
                 try:
+                    app.state.feishu.start()
                     yield
                 finally:
+                    app.state.feishu.stop()
                     app.state.watch.stop()
             finally:
                 app.state.runner.stop()
@@ -180,6 +187,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         settings,
         storage,
         duplicates,
+        feishu,
         folders,
         backups,
         models,

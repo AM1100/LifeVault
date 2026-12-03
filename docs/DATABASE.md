@@ -116,3 +116,81 @@ CREATE VIRTUAL TABLE assets_fts USING fts5(
 
 ## 3. Migrations
 Managed via **Alembic** (`backend/migrations/`). Initial migration creates all core tables plus `assets_fts`. App startup verifies schema readiness.
+
+## 4. Proposed v0.3.0 Feishu migration
+
+`0005_feishu_assistant.py` follows `0004_agy_organize`. The upgrade creates the three tables and their indexes below. Existing tables, FTS entries, and preferences are preserved. New preferences use the existing `settings` key/value table. Mirror the migration in `backend/app/models/tables.py` and check against a migrated SQLite 3.40 database with `alembic check`. All timestamps use the existing UTC convention and serialize as ISO 8601 UTC.
+
+### `feishu_events`
+
+Durable inbox and deduplication ledger for `im.message.receive_v1`.
+
+| Column | SQLite type | Constraints and purpose |
+| --- | --- | --- |
+| `id` | TEXT | Primary key, local UUID |
+| `event_id` | TEXT | Nullable, unique Feishu envelope ID |
+| `message_id` | TEXT | Nullable, unique inbound Feishu message ID |
+| `chat_id`, `open_id` | TEXT | Required authenticated sender coordinates |
+| `message_type` | TEXT | Required, one of `text`, `image`, `file` |
+| `payload_json` | TEXT | Nullable, normalized text or media key/filename plus optional quoted reply ID. Valid JSON up to 16 KiB in UTF-8. Purge after the primary action has been applied or the payload expires |
+| `status` | TEXT | Required, default `queued`. Allowed values `queued`, `processing`, `retry_wait`, `completed`, `failed`, `needs_review` |
+| `attempt_count` | INTEGER | Required, default 0, non-negative |
+| `next_attempt_at`, `lease_until` | DATETIME | Nullable retry and recovery timestamps |
+| `effect_state` | TEXT | Required, default `none`. Allowed values `none`, `prepared`, `applied`, `replying`, `replied` |
+| `effect_ref_json` | TEXT | Nullable JSON. Minimal references for recovery, such as a local asset ID, guarded move/apply operation marker, deterministic reply UUID, per-kind outbound message IDs/checkpoints, or temporary scan correlation. Exclude message bodies and resource keys |
+| `error_code` | TEXT | Nullable internal error code from a fixed vocabulary |
+| `received_at`, `updated_at` | DATETIME | Required |
+| `finished_at` | DATETIME | Nullable |
+
+Require at least one of `event_id` and `message_id`. File and image rows require `message_id` for resource lookup. Keep a separate unique constraint on each nullable ID so receiving the same message in a new envelope or receiving the same envelope twice is a no-op. If both IDs already map to different rows, suppress processing and record only a redacted protocol-error counter. Use indexes on `(status, next_attempt_at, received_at, id)` for dispatch, `(status, lease_until)` for recovery, and `(finished_at)` for retention. Claims and state changes happen in short SQLite transactions. Review click events separately if ever added, because multiple legitimate interactions can share a card message ID.
+
+Set a 24-hour payload lifetime and scrub raw input payloads as soon as the primary action is applied, and scrub transient effect references on terminal transition. Keep terminal dedup IDs for 30 days. Reject stale retries outside the accepted event-age window before inserting them. Preserve ambiguous-effect markers long enough to review them under the same retention window.
+
+### `feishu_sessions`
+
+| Column | SQLite type | Constraints and purpose |
+| --- | --- | --- |
+| `chat_id` | TEXT | Primary key for an allowlisted private chat |
+| `open_id` | TEXT | Required sender owner |
+| `revision` | INTEGER | Required, default 0, non-negative. Compare-and-swap for session updates |
+| `candidate_asset_ids_json` | TEXT | Required JSON array, default `[]`, up to nine asset UUIDs ordered by displayed slot |
+| `candidate_reply_message_id` | TEXT | Nullable, outbound message ID associated with the displayed list |
+| `candidates_expire_at` | DATETIME | Nullable, 15 minutes after the list was sent |
+| `turn_summaries_json` | TEXT | Required JSON array, default `[]`, latest five service-generated summaries, up to 120 characters each |
+| `pending_action_json` | TEXT | Nullable server-generated confirmation descriptor. Contains action type, asset reference, expected asset revision, session revision, and prompt reply ID if available |
+| `pending_expires_at` | DATETIME | Nullable, 10 minutes after confirmation was offered |
+| `last_archive_log_id` | TEXT | Nullable FK to `organize_logs.id`, ON DELETE SET NULL. Latest eligible archive initiated in this chat |
+| `updated_at` | DATETIME | Required, indexed for idle cleanup |
+
+Accept only the owning sender for an existing session. The numbered order is stable until the list expires or a new search replaces it. Resolve asset UUIDs against the live index and path policy before use. Scope pending confirmations and undo to the chat owner and invalidate superseded plans via the revision. `/new` clears candidates, summaries, pending actions, and the undo pointer in one transaction. Evict sessions after 24 hours idle. Turn summaries use action labels and outcome counts and omit message bodies and snippets.
+
+### `feishu_audit_logs`
+
+| Column | SQLite type | Constraints and purpose |
+| --- | --- | --- |
+| `id` | TEXT | Primary key, local UUID |
+| `event_row_id` | TEXT | Nullable FK to `feishu_events.id`, ON DELETE SET NULL |
+| `direction` | TEXT | Required, `inbound` or `outbound` |
+| `chat_id`, `open_id` | TEXT | Required. REST returns masked identifiers |
+| `message_type` | TEXT | Required, `text`, `image`, or `file` |
+| `intent` | TEXT | Nullable known route label |
+| `asset_id` | TEXT | Nullable FK to `assets.id`, ON DELETE SET NULL |
+| `filename` | TEXT | Nullable sanitized basename for a verified asset, capped at 255 UTF-8 bytes |
+| `status` | TEXT | Required, `accepted`, `completed`, `failed`, `rejected`, `fallback`, or `needs_review` |
+| `error_message` | TEXT | Nullable fixed user-safe diagnostic, up to 240 characters |
+| `created_at` | DATETIME | Required |
+
+Index `(created_at, id)` for listing and retention, plus `(chat_id, created_at, id)` for internal diagnostics. Keep 30 days, purging in short batches. Persist only authorized-chat records. Credentials, provider headers, media keys, chat text, extracted text, and bridge prompts are excluded from audit rows. Full database backups can contain short-lived ingress payloads and audit metadata. Apply existing backup access and retention controls to them.
+
+Pause Feishu dispatch before a database restore and wait for any in-flight effect to reach a checkpoint. After restore, clear all Feishu sessions and scrub and quarantine restored nonterminal rows so an old snapshot cannot resume sends or filesystem operations. Keep a separate private Feishu receive-time floor under the app data directory outside SQLite snapshots, set before reconnect on restore. Drop messages older than that floor using the upstream message creation time. If the floor cannot be persisted, keep dispatch paused. Preserve an effective disablement across restore even if the older snapshot had enabled Feishu. The existing SQLite maintenance lock is process-local.
+
+### Non-secret Feishu runtime preferences
+
+| `settings.key` | Default | Rule |
+| --- | --- | --- |
+| `feishu_enabled_override` | `null` | Boolean or null. `null` inherits `FEISHU_ENABLED`. The environment flag remains the deployment master switch |
+| `auto_archive_reply` | `true` | Send a follow-up after the existing organizer commits a move. LifeVault's AI and archive preferences still govern whether a move happens |
+| `save_text_as_note` | `false` | Permit explicitly requested plain-text note saves into the managed inbox |
+| `max_return_file_mb` | `20` | Integer 1–30, in MiB. Lower file-specific and provider ceilings also apply |
+
+Use an explicit repository allowlist and a typed PATCH schema. Credential and identity allowlist values stay in the process environment. See the [Feishu settings API](API.md#10-proposed-v030-feishu-admin-api) and [worker and bridge design](V0.3_BACKEND_BRIDGE_DESIGN.md).

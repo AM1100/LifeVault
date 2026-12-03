@@ -1,23 +1,10 @@
-# LifeVault v0.1.0 — Team Status Board
+# LifeVault v0.3.0 — 3-Agent 团队状态看板
 
-**Last Updated:** 2026-12-03 (Phase 6 Final Acceptance — **RELEASE READY**)
+> **更新时间**：2026-12-04  
+> **当前阶段**：v0.3.0 全阶段（Phase 0 ~ Phase 4）已完成并上线发布
 
-## Phase Completion Summary
-- **Phase 0 (Project Initialization & Contracts)**: **COMPLETED** (`Gemini` + `Chatgpt` + `Deepseek`)
-- **Phase 1 (Backend Core — Owner: `Chatgpt`)**: **COMPLETED** (36/36 pytest + ruff clean)
-- **Phase 2 (Frontend Linear UI — Owner: `Gemini`)**: **COMPLETED** (ESLint + Vitest 3/3 + TypeScript strict build)
-- **Phase 3 (Full-Stack Integration — Owner: `Gemini`)**: **COMPLETED** (live `:5173` ↔ `:8000` E2E pass on `/home/yang/LifeVault-Test`)
-- **Phase 4 (Security Hardening & Audit — `Chatgpt` + `Deepseek`)**: **COMPLETED** (all P0/P1/P2 defects resolved & verified; 0 open P0/P1)
-- **Phase 5 (Docker Compose & Deployment Config — `Gemini` + `Chatgpt`)**: **COMPLETED** (`compose.yaml`, `backend/Dockerfile`, `frontend/Dockerfile` validated via `docker compose config`; host `docker.service` not started per user instruction)
-- **Phase 6 (Final Acceptance — `Gemini` + `Deepseek`)**: **COMPLETED** (17/17 independent QA/security/perf tests pass; 56/56 total automated tests green)
-
-## Gate Checklist
-- [x] Pre-development audit & Python 3.12 pin
-- [x] Initial Git baseline on `main`
-- [x] Phase 0 contracts (`AGENTS.md`, `API.md`, `DATABASE.md`, `SECURITY.md`, `SEARCH.md`, `UI.md`, `DECISIONS.md`)
-- [x] Phase 1 backend core + pytest passing + Deepseek review
-- [x] Phase 2 frontend Linear UI + Vitest/ESLint/build passing
-- [x] Phase 3 full-stack integration & live proxy verification
-- [x] Phase 4 security & stability audit (0 open P0/P1)
-- [x] Phase 5 Docker Compose & Debian 12 deployment config + docs
-- [x] Phase 6 final acceptance & delivery report
+| 成员 | 角色 | 所有权边界 | 交付状态 |
+|---|---|---|---|
+| **Gemini 4 Neon** | Team Leader / 架构师 / 前端主责 | `frontend/**`、`docs/V0.3_FEISHU_ARCHITECTURE.md`、`docs/TEAM_STATUS.md`、`docs/TEAM_HANDOFF.md`、`compose.yaml` | **已完成**（Phase 0 审计架构、恢复小主机 `/usr/local/bin/agy`、亲自完成 Phase 3 前端「飞书助手」设置面板、小主机部署与实测联调、GitHub `v0.3.0` 发布） |
+| **GPT-6.2 Sol** | Senior Backend Engineer / Bridge | `backend/**`、`bridge/**`、`docs/API.md`、`docs/DATABASE.md` | **已完成**（Alembic `0005`、飞书官方 WS Worker、Fake-IP 精确主机放行、流式收发、L0 零模型路由、Bridge `/feishu/intent` & `/feishu/qa` 与 `agy 1.5.23` 兼容适配） |
+| **DeepSeek V4.1 Flash** | 独立 QA / 安全审查 | 独立测试脚本、`docs/QA_V0.3_REPORT.md`、`docs/BUG_TRACKER.md` | **已完成**（Phase 0 安全评审 + Phase 4 独立隔离测试与代码安全审查，全部核心项 PASS，0 FAIL） |

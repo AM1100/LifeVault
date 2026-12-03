@@ -309,6 +309,59 @@ export interface UploadResponse {
   uploaded: UploadFileResult[]
 }
 
+export type FeishuConnectionState =
+  | 'disabled'
+  | 'misconfigured'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'stopping'
+
+export interface FeishuStatus {
+  effective_enabled: boolean
+  state: FeishuConnectionState
+  deploy_enabled: boolean
+  app_id_configured: boolean
+  app_secret_configured: boolean
+  allowed_chat_count: number
+  allowed_open_id_count: number
+  last_connected_at: string | null
+  last_event_at: string | null
+  last_error_code: string | null
+  last_error_message: string | null
+  queued_events: number
+}
+
+export interface FeishuSettings {
+  feishu_enabled_override: boolean | null
+  auto_archive_reply: boolean
+  save_text_as_note: boolean
+  max_return_file_mb: number
+  effective_enabled: boolean
+  deploy_enabled: boolean
+}
+
+export type FeishuSettingsPatch = Partial<
+  Pick<
+    FeishuSettings,
+    'feishu_enabled_override' | 'auto_archive_reply' | 'save_text_as_note' | 'max_return_file_mb'
+  >
+>
+
+export interface FeishuAuditLog {
+  id: string
+  direction: 'inbound' | 'outbound'
+  chat_id_masked: string
+  open_id_masked: string
+  message_type: string
+  intent: string | null
+  asset_id: string | null
+  filename: string | null
+  status: string
+  error_message: string | null
+  created_at: string
+}
+
 export interface HealthResponse {
   status: string
   version: string

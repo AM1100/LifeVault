@@ -160,6 +160,8 @@ def save_uploads(
     max_bytes: int,
     files: list[UploadFile],
     subdir: str | None,
+    *,
+    after_publish=None,
 ) -> UploadResponse:
     folder = upload_subdir(subdir)
     names = [upload_name(file.filename) for file in files]
@@ -196,5 +198,7 @@ def save_uploads(
                 staging.close()
                 verify_destination(guard, root_fd, directory_fd, folder)
                 job = jobs.queue(conn, source["id"], "incremental")
+                if after_publish is not None:
+                    after_publish(conn, source["id"], job["id"], uploaded)
             rollback.pop_all()
     return UploadResponse(source_id=source["id"], job_id=job["id"], uploaded=uploaded)
