@@ -7,7 +7,8 @@ import { useOrganizeJob } from '@/hooks/useOrganizeJob'
 import { useToast } from '@/hooks/useToast'
 import { api } from '@/lib/api'
 import { confidencePercent, invalidateOrganizeQueries, ORGANIZE_STATUS_LABELS, parseLabelList, PENDING_INBOX_PARAMS } from '@/lib/organize'
-import type { AssetSummary, OrganizeAccept } from '@/types/api'
+import type { AssetSummary, InboxBatchPreviewItem, OrganizeAccept } from '@/types/api'
+import { formatBytes, formatDateTime } from '@/lib/format'
 
 type InboxAction =
   | { kind: 'batch' }
@@ -15,10 +16,18 @@ type InboxAction =
   | { kind: 'accept'; id: string; payload?: OrganizeAccept }
 
 export function InboxPage() {
+  const [viewMode, setViewMode] = useState<'review' | 'unified'>('review')
   const [includeFailed, setIncludeFailed] = useState(false)
   const [page, setPage] = useState(1)
   const [editing, setEditing] = useState<AssetSummary | null>(null)
   const [jobId, setJobId] = useState<string | null>(null)
+  const [channelFilter, setChannelFilter] = useState('')
+  const [statusFilter, setStatusFilter] = useState('')
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [batchPreview, setBatchPreview] = useState<{
+    action: 'confirm' | 'reject'
+    items: InboxBatchPreviewItem[]
+  } | null>(null)
   const queryClient = useQueryClient()
   const { toast } = useToast()
   const params = { ...PENDING_INBOX_PARAMS, page, include_failed: includeFailed }
@@ -26,6 +35,44 @@ export function InboxPage() {
     queryKey: ['organize-inbox', params],
     queryFn: () => api.organize.inbox(params),
     refetchInterval: 5_000,
+    enabled: viewMode === 'review',
+  })
+  const unifiedQuery = useQuery({
+    queryKey: ['unified-inbox', channelFilter, statusFilter],
+    queryFn: () =>
+      api.unifiedInbox.list({
+        channel: channelFilter || undefined,
+        status: statusFilter || undefined,
+        limit: 50,
+      }),
+    refetchInterval: 5_000,
+    enabled: viewMode === 'unified',
+  })
+  const retryUnified = useMutation({
+    mutationFn: (itemId: string) => api.unifiedInbox.retry(itemId),
+    onSuccess: () => {
+      toast('已重试该收件项', 'success')
+      void queryClient.invalidateQueries({ queryKey: ['unified-inbox'] })
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : '重试失败', 'error'),
+  })
+  const previewBatch = useMutation({
+    mutationFn: ({ ids, action: act }: { ids: string[]; action: 'confirm' | 'reject' }) =>
+      api.unifiedInbox.batchPreview(ids, act).then((res) => ({ action: act, items: res.items })),
+    onSuccess: (res) => setBatchPreview(res),
+    onError: (err) => toast(err instanceof Error ? err.message : '获取批量预览失败', 'error'),
+  })
+  const applyBatch = useMutation({
+    mutationFn: ({ ids, action: act }: { ids: string[]; action: 'confirm' | 'reject' }) =>
+      api.unifiedInbox.batchApply(ids, act),
+    onSuccess: (res) => {
+      setBatchPreview(null)
+      setSelectedIds([])
+      toast(`批量处理完成：成功 ${res.applied} 项${res.failed ? `，失败 ${res.failed} 项` : ''}`, 'success')
+      void queryClient.invalidateQueries({ queryKey: ['unified-inbox'] })
+      invalidateOrganizeQueries(queryClient)
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : '批量执行失败', 'error'),
   })
   const action = useMutation({
     mutationFn: async (request: InboxAction) => {
@@ -59,26 +106,162 @@ export function InboxPage() {
   return (
     <div className="max-w-5xl mx-auto px-5 py-5 space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[17px] font-semibold tracking-tight">智能收件箱</h1>
-        <div className="flex flex-wrap items-center gap-3">
-          <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
-            <input
-              type="checkbox"
-              checked={includeFailed}
-              onChange={(event) => {
-                setIncludeFailed(event.target.checked)
-                setPage(1)
-              }}
-              className="accent-[var(--accent)]"
-            />
-            包含分析失败
-          </label>
-          <Button size="sm" variant="primary" disabled={action.isPending} onClick={() => action.mutate({ kind: 'batch' })}>
-            <RefreshCw size={13} />
-            批量分析收件箱
-          </Button>
+        <div className="flex items-center gap-3">
+          <h1 className="text-[17px] font-semibold tracking-tight">智能收件箱</h1>
+          <div className="inline-flex rounded-md border overflow-hidden text-[12px]">
+            <button
+              type="button"
+              onClick={() => setViewMode('review')}
+              className={`px-2.5 py-1 transition-colors ${
+                viewMode === 'review'
+                  ? 'bg-[var(--bg-selected)] text-[var(--text-primary)] font-medium'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              待审核整理
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('unified')}
+              className={`px-2.5 py-1 border-l transition-colors ${
+                viewMode === 'unified'
+                  ? 'bg-[var(--bg-selected)] text-[var(--text-primary)] font-medium'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              全渠道台账
+            </button>
+          </div>
         </div>
+        {viewMode === 'review' ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
+              <input
+                type="checkbox"
+                checked={includeFailed}
+                onChange={(event) => {
+                  setIncludeFailed(event.target.checked)
+                  setPage(1)
+                }}
+                className="accent-[var(--accent)]"
+              />
+              包含分析失败
+            </label>
+            <Button size="sm" variant="primary" disabled={action.isPending} onClick={() => action.mutate({ kind: 'batch' })}>
+              <RefreshCw size={13} />
+              批量分析收件箱
+            </Button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2 text-[12px]">
+            <select
+              aria-label="来源渠道"
+              value={channelFilter}
+              onChange={(e) => setChannelFilter(e.target.value)}
+              className="h-7 px-2 rounded border text-[12px]"
+              style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            >
+              <option value="">全部渠道</option>
+              <option value="feishu_file">飞书文件</option>
+              <option value="feishu_image">飞书图片</option>
+              <option value="feishu_note">飞书备忘</option>
+              <option value="web_upload">Web 上传</option>
+              <option value="local_watch">本地监听</option>
+            </select>
+            <select
+              aria-label="处理状态"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="h-7 px-2 rounded border text-[12px]"
+              style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            >
+              <option value="">全部状态</option>
+              <option value="RECEIVED">已接收</option>
+              <option value="PROCESSING">处理中</option>
+              <option value="PENDING_REVIEW">待确认</option>
+              <option value="ARCHIVED">已归档</option>
+              <option value="FAILED">失败</option>
+            </select>
+            {selectedIds.length > 0 && (
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={previewBatch.isPending}
+                onClick={() => previewBatch.mutate({ ids: selectedIds, action: 'confirm' })}
+              >
+                预览批量确认 ({selectedIds.length})
+              </Button>
+            )}
+          </div>
+        )}
       </header>
+
+      {viewMode === 'unified' ? (
+        unifiedQuery.isPending ? (
+          <LoadingState label="正在读取统一收件台账…" />
+        ) : unifiedQuery.isError ? (
+          <ErrorState title="无法加载统一收件台账" message={unifiedQuery.error.message} onRetry={() => void unifiedQuery.refetch()} />
+        ) : unifiedQuery.data?.items.length ? (
+          <ul className="divide-y rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+            {unifiedQuery.data.items.map((item) => (
+              <li key={item.item_id} className="px-4 py-2.5 flex items-center justify-between gap-3 text-[12px]">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.includes(item.item_id)}
+                    onChange={(e) =>
+                      setSelectedIds((prev) =>
+                        e.target.checked ? [...prev, item.item_id] : prev.filter((id) => id !== item.item_id),
+                      )
+                    }
+                    className="mt-1 accent-[var(--accent)]"
+                  />
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium truncate">{item.filename}</span>
+                      <Badge tone="neutral">{item.channel}</Badge>
+                      <Badge
+                        tone={
+                          item.status === 'ARCHIVED'
+                            ? 'success'
+                            : item.status === 'FAILED'
+                              ? 'danger'
+                              : item.status === 'PENDING_REVIEW'
+                                ? 'warning'
+                                : 'neutral'
+                        }
+                      >
+                        {item.status}
+                      </Badge>
+                      {item.duplicate_of_asset_id && <Badge tone="warning">内容重复</Badge>}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)] flex flex-wrap gap-2.5">
+                      <span>{formatBytes(item.size_bytes)}</span>
+                      <span>{formatDateTime(item.created_at)}</span>
+                      {item.ocr_status && <span>OCR: {item.ocr_status}</span>}
+                      {item.suggested_folder && <span>建议目录: {item.suggested_folder}</span>}
+                      {item.failure_reason && <span className="text-[var(--danger)]">{item.failure_reason}</span>}
+                    </div>
+                  </div>
+                </div>
+                {item.status === 'FAILED' && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={retryUnified.isPending}
+                    onClick={() => retryUnified.mutate(item.item_id)}
+                  >
+                    重试
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <EmptyState title="暂无符合条件的收件记录" />
+        )
+      ) : (
+        <>
 
       {analyzing && <p role="status" className="text-[12px] text-[var(--text-muted)]">正在处理分析任务…</p>}
       {inboxQuery.isPending ? (
@@ -117,6 +300,41 @@ export function InboxPage() {
           onClose={() => setEditing(null)}
           onSubmit={(payload) => action.mutate({ kind: 'accept', id: editing.id, payload })}
         />
+      )}
+        </>
+      )}
+
+      {batchPreview && (
+        <Dialog open title="批量操作影响预览" onClose={() => setBatchPreview(null)}>
+          <div className="space-y-3 text-[12px]">
+            <p className="text-[var(--text-muted)]">
+              请核对以下 {batchPreview.items.length} 个文件的目标位置与冲突检查后再确认执行：
+            </p>
+            <ul className="max-h-60 overflow-y-auto divide-y border rounded-md" style={{ borderColor: 'var(--border-subtle)' }}>
+              {batchPreview.items.map((row) => (
+                <li key={row.item_id} className="px-3 py-2 space-y-0.5">
+                  <div className="font-medium truncate">{row.filename}</div>
+                  <div className="text-[11px] text-[var(--text-muted)] font-mono truncate">
+                    {row.source_path ?? '—'} → {row.target_path ?? '—'}
+                  </div>
+                  {row.conflict && <div className="text-[11px] text-[var(--danger)]">冲突：{row.conflict}</div>}
+                </li>
+              ))}
+            </ul>
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" onClick={() => setBatchPreview(null)}>
+                取消
+              </Button>
+              <Button
+                variant="primary"
+                disabled={applyBatch.isPending}
+                onClick={() => applyBatch.mutate({ ids: selectedIds, action: batchPreview.action })}
+              >
+                确认执行
+              </Button>
+            </div>
+          </div>
+        </Dialog>
       )}
     </div>
   )
