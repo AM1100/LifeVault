@@ -1,4 +1,3 @@
-from dataclasses import replace
 from time import monotonic, sleep
 
 import pytest
@@ -197,25 +196,34 @@ def test_watchdog_queues_incremental_scan(vault):
     pytest.fail("File monitoring did not queue a scan.")
 
 
-def test_synthetic_read_only_fixture(config):
-    from pathlib import Path
+def test_synthetic_read_only_fixture(vault):
+    documents = {
+        "motor.txt": "步进电机驱动芯片",
+        "limits.txt": "函数的极限",
+        "lists.md": "Python 列表的排序与遍历",
+        "linux.md": "Linux 文件权限",
+        "network.txt": "本地网络配置",
+        "storage.md": "磁盘容量与备份",
+        "notes.txt": "项目会议纪要",
+        "calendar.txt": "每周复习计划",
+        "reference.md": "资料目录",
+        "experiment.txt": "实验记录",
+    }
+    before = {}
+    for name, content in documents.items():
+        path = vault.root / name
+        payload = content.encode("utf-8")
+        path.write_bytes(payload)
+        before[path] = (path.stat().st_mtime_ns, payload)
 
-    fixture = Path("/home/yang/LifeVault-Test")
-    if not fixture.is_dir():
-        pytest.skip("The optional host fixture is unavailable.")
-    config = replace(config, allowed_roots=(fixture,))
-    before = {path: path.stat().st_mtime_ns for path in fixture.rglob("*") if path.is_file()}
-    with TestClient(create_app(config)) as client:
-        response = client.post(
-            f"{API}/auth/login", json={"username": "admin", "password": PASSWORD}
-        )
-        vault = Vault(client, fixture, config, {"X-CSRF-Token": response.json()["csrf_token"]})
-        result = vault.scan(vault.register())
-        assert result["total_files"] >= 10
-        for term in ("电机", "极限", "列表", "Python", "Python 列表", "Linux", "电"):
-            assert vault.search(term)["total"] > 0, term
-        assert vault.search("电")["fallback_used"] is True
-    assert before == {path: path.stat().st_mtime_ns for path in before}
+    result = vault.scan(vault.register())
+    assert result["total_files"] == len(documents)
+    for term in ("电机", "极限", "列表", "Python", "Python 列表", "Linux", "电"):
+        assert vault.search(term)["total"] > 0, term
+    assert vault.search("电")["fallback_used"] is True
+    assert before == {
+        path: (path.stat().st_mtime_ns, path.read_bytes()) for path in vault.root.iterdir()
+    }
 
 
 def test_incremental_same_size_and_restored_mtime(vault):
