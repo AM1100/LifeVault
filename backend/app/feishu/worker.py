@@ -24,7 +24,7 @@ class Worker:
         self.guard = guard
         self.runner = runner
         self.transport = Transport(config)
-        self.floor = store.ReplayFloor(config.data_dir or config.db_path.parent)
+        self.floor = store.ReplayFloor(config.db_path.parent)
         self.state = "disabled"
         self.last_connected = None
         self.last_event = None
