@@ -30,7 +30,9 @@ const INTENT_LABELS: Record<string, string> = {
   recent_files: '最近文件',
   save_note: '保存备忘',
   ingest_file: '文件入库',
+  receive_attachment: '文件入库',
   clear_session: '清空会话',
+  reset_session: '清空会话',
 }
 
 export function FeishuSettingsPanel() {

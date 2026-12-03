@@ -19,7 +19,7 @@ from app.feishu import store
 from app.feishu.contracts import command, grounded, safe_text
 from app.feishu.transport import FeishuUnavailable, Oversize
 from app.models.tables import asset_contents, assets, data_sources, index_jobs, organize_logs
-from app.repositories.assets import asset_query, asset_row, summaries
+from app.repositories.assets import asset_query, asset_row, summaries, upload_source_id
 from app.repositories.settings import preferences
 from app.search.engine import search
 from app.search.phrases import search_phrase
@@ -42,6 +42,20 @@ IMAGE_HINT = re.compile(r"(?:[那这](?:一)?张图|(?:图片|照片|截图|图�
 PDF_HINT = re.compile(r"(?<![a-z0-9])pdf(?![a-z0-9])", re.IGNORECASE)
 CODE_HINT = re.compile(r"代码(?:[里中]|(?:文件|示例)?[\s。！？?!]*$)")
 TYPE_ONLY = {"图片", "照片", "截图", "图像", "文件", "文档", "pdf", "pdf文件", "代码", "代码文件"}
+CANDIDATE_LIMIT = 9
+SEND_REQUEST = re.compile(
+    r"回传|发送|发给我|发我|给我发|发一下|下载|send (?:me|the)", re.IGNORECASE
+)
+NO_SEND_REQUEST = re.compile(
+    r"(?:不要|不用|别)(?:再|给我)?(?:发|回传|下载)|(?:怎么|如何)(?:发|下载|回传)|"
+    r"\b(?:don't|do not|how to)\s+send\b",
+    re.IGNORECASE,
+)
+RECENT_REFERENCE = re.compile(
+    r"(?:请)?(?:帮我|给我)?(?:把)?(?:再)?(?:发(?:一下|我|给我)?|发送|回传|下载)?\s*"
+    r"(?:刚才那[张个份]|上一[张个份]|刚(?:刚)?发的)(?:照片|图片|截图|图|文件|文档)?"
+    r"(?:再)?(?:发(?:我|给我|一下)?|回传)?(?:一下|吧|给我)?[。！!？?]*"
+)
 
 
 def search_scope(message):
@@ -179,13 +193,13 @@ class Assistant:
         scope_conditions = [scope] if scope is not None else []
         with self.db.read() as conn:
             if query is None or search_phrase(query).casefold() in TYPE_ONLY:
+                eligible = asset_query().with_only_columns(assets.c.id).where(*scope_conditions)
+                total = conn.scalar(select(func.count()).select_from(eligible.subquery()))
                 ids = list(
                     conn.scalars(
-                        asset_query()
-                        .with_only_columns(assets.c.id)
-                        .where(*scope_conditions)
-                        .order_by(assets.c.updated_at.desc(), assets.c.id)
-                        .limit(18)
+                        eligible.order_by(assets.c.updated_at.desc(), assets.c.id).limit(
+                            2 * CANDIDATE_LIMIT
+                        )
                     )
                 )
             else:
@@ -194,11 +208,15 @@ class Assistant:
                     query[:256],
                     [data_sources.c.enabled.is_(True), *scope_conditions],
                     1,
-                    18,
+                    2 * CANDIDATE_LIMIT,
                     self.guard.upload_root,
                     mode="keyword",
                 )
                 ids = [item["asset"]["id"] for item in data["items"]]
+                total = data["total"]
+        return self.available_candidates(ids, limit=CANDIDATE_LIMIT), total
+
+    def available_candidates(self, ids, *, limit):
         result = []
         for identifier in ids:
             try:
@@ -206,13 +224,15 @@ class Assistant:
                     result.append(row)
             except (ApiError, FeishuUnavailable, OSError):
                 pass
-            if len(result) == 9:
+            if len(result) == limit:
                 break
         return result
 
-    def list_candidates(self, row, matches, *, fallback=False):
+    def list_candidates(self, row, matches, total, *, fallback=False):
         prefix = "AI 暂不可用，以下为本地关键词结果。\n" if fallback else ""
         text = "\n".join(f"{i}. {candidate_line(item)}" for i, item in enumerate(matches, 1))
+        if text and total > CANDIDATE_LIMIT:
+            text += f"\n（共 {total} 条，仅展示前 {len(matches)} 条，可补充关键词缩小范围）"
         reply_id = self.reply(
             row, prefix + (f"{text}\n回复编号获取文件。" if text else "未找到可用文件。")
         )
@@ -226,6 +246,48 @@ class Assistant:
                 candidate_reply_message_id=reply_id,
                 candidates_expire_at=utcnow() + timedelta(minutes=15),
             )
+
+    def deliver_search(self, row, text, matches, total, settings, *, fallback=False):
+        if (
+            total == len(matches) == 1
+            and SEND_REQUEST.search(text)
+            and not NO_SEND_REQUEST.search(text)
+        ):
+            return self.send_asset(row, matches[0]["id"], settings)
+        self.list_candidates(row, matches, total, fallback=fallback)
+        return None
+
+    def send_recent_reference(self, row, session, text, settings):
+        with self.db.read() as conn:
+            managed_source = upload_source_id(conn, self.guard.upload_root)
+            query = (
+                asset_query()
+                .with_only_columns(assets.c.id)
+                .where(assets.c.source_id == managed_source)
+            )
+            if "张" in text or IMAGE_HINT.search(text):
+                query = query.where(assets.c.category == "images")
+            preferred = session.get("last_action_asset_id")
+            if preferred:
+                query = query.order_by((assets.c.id == preferred).desc())
+            ids = conn.scalars(
+                query.order_by(
+                    func.coalesce(assets.c.organized_at, assets.c.created_at).desc(),
+                    assets.c.id,
+                ).limit(2 * CANDIDATE_LIMIT)
+            ).all()
+        available = self.available_candidates(ids, limit=1)
+        if not available:
+            self.reply(row, "没有找到这次可回传的托管文件，请补充文件名或关键词。")
+            return None
+        return self.send_asset(row, available[0]["id"], settings)
+
+    def note_disabled(self):
+        message = (
+            "飞书笔记保存未启用，可在 Web 端「设置 → 飞书文件助手」开启「显式备忘文本存为笔记」。"
+        )
+        origin = web_origin(self.worker.config.feishu_web_base_url)
+        return message + (f"\n{origin}/settings" if origin else "")
 
     def link(self, asset):
         origin = web_origin(self.worker.config.feishu_web_base_url)
@@ -278,11 +340,12 @@ class Assistant:
         ids = json.loads(session.get("candidate_asset_ids_json", "[]"))
         expires = session.get("candidates_expire_at")
         parent = payload.get("parent_id")
+        reply_id = session.get("candidate_reply_message_id")
         if (
             not expires
             or expires <= utcnow()
-            or index > len(ids)
-            or (parent and parent != session["candidate_reply_message_id"])
+            or not 1 <= index <= len(ids)
+            or (parent and reply_id and parent != reply_id)
         ):
             self.reply(row, "候选列表已失效，请重新搜索或回复「最近」。")
             return None
@@ -643,7 +706,7 @@ class Assistant:
         if intent == "save_note":
             if settings["save_text_as_note"]:
                 return intent, None, self.publish(row, session, payload, note=argument), False
-            self.reply(row, "飞书笔记保存未启用。")
+            self.reply(row, self.note_disabled())
         elif intent == "system_status":
             with self.db.read() as conn:
                 pending = store.count_pending(conn)
@@ -657,7 +720,7 @@ class Assistant:
                 f"LifeVault 飞书助手在线。待处理飞书消息 {max(0, pending - 1)}，运行或等待的后台任务 {jobs}。",
             )
         elif intent == "recent_files":
-            self.list_candidates(row, self.lookup())
+            self.list_candidates(row, *self.lookup())
         elif intent == "select_candidate":
             return intent, self.select(row, payload, session, argument, settings), False, False
         elif intent in {"confirm_pending", "undo_last"}:
@@ -679,6 +742,13 @@ class Assistant:
                     revision=session.get("revision", 0) + 1,
                 )
             self.reply(row, "已清空当前会话。")
+        elif RECENT_REFERENCE.fullmatch(text):
+            return (
+                "search_and_send",
+                self.send_recent_reference(row, session, text, settings),
+                False,
+                False,
+            )
         else:
             return self.handle_natural(row, session, text, settings)
         return intent, None, False, False
@@ -699,39 +769,23 @@ class Assistant:
             )
             intent = decision.intent
             if intent in {"search_and_send", "qa_with_citations"}:
-                matches = self.lookup(decision.query, request=text)
+                matches, total = self.lookup(decision.query, request=text)
                 if (
                     not matches
                     and search_phrase(decision.query).casefold() != search_phrase(text).casefold()
                 ):
-                    matches = self.lookup(text, request=text)
+                    matches, total = self.lookup(text, request=text)
                 if intent == "qa_with_citations":
                     self.answer(row, text, decision.query, matches, model)
                 else:
-                    exact = [
-                        asset
-                        for asset in matches
-                        if (
-                            asset["filename"].casefold() in text.casefold()
-                            or (
-                                len(Path(asset["filename"]).stem) >= 2
-                                and Path(asset["filename"]).stem.casefold() in text.casefold()
-                            )
-                        )
-                    ]
-                    if (
-                        len(matches) == 1
-                        and len(exact) == 1
-                        and re.search(
-                            r"回传|发送|发给我|发我|给我发|发一下|下载|send (?:me|the)",
-                            text,
-                            re.IGNORECASE,
-                        )
-                    ):
-                        return intent, self.send_asset(row, exact[0]["id"], settings), False, False
-                    self.list_candidates(row, matches)
+                    return (
+                        intent,
+                        self.deliver_search(row, text, matches, total, settings),
+                        False,
+                        False,
+                    )
             elif intent == "recent_files":
-                self.list_candidates(row, self.lookup())
+                self.list_candidates(row, *self.lookup())
             else:
                 self.reply(
                     row,
@@ -740,13 +794,18 @@ class Assistant:
                         "undo_last": "请回复「撤销」执行。",
                         "confirm_pending": "请回复「确认」执行。",
                         "system_status": "LifeVault 飞书助手在线。",
-                        "save_note": "请回复「保存笔记」并附上要保存的文本。",
+                        "save_note": (
+                            "请回复「保存笔记」并附上要保存的文本。"
+                            if settings["save_text_as_note"]
+                            else self.note_disabled()
+                        ),
                     }[intent],
                 )
             return intent, None, False, False
         except ApiError:
-            self.list_candidates(row, self.lookup(text, request=text), fallback=True)
-            return "search_and_send", None, False, True
+            matches, total = self.lookup(text, request=text)
+            asset = self.deliver_search(row, text, matches, total, settings, fallback=True)
+            return "search_and_send", asset, False, True
 
     def dispatch(self, row):
         if not self.worker.permitted(row):

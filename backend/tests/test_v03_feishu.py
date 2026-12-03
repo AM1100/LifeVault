@@ -985,7 +985,150 @@ def test_feishu_respects_explicit_pdf_and_code_filters(bot):
     Image.new("RGB", (32, 32)).save(vault.root / "workspace.pdf")
     vault.scan(vault.register())
 
-    pdf = worker.assistant.lookup("workspace", request="给我发一下 workspace 的 PDF")
+    pdf, total = worker.assistant.lookup("workspace", request="给我发一下 workspace 的 PDF")
+    assert total == 1
     assert [asset["extension"] for asset in pdf] == [".pdf"]
-    code = worker.assistant.lookup("workspace", request="帮我找 workspace 的代码")
+    code, total = worker.assistant.lookup("workspace", request="帮我找 workspace 的代码")
+    assert total == 1
     assert [asset["extension"] for asset in code] == [".py"]
+
+
+def test_unique_photo_is_sent_when_explicitly_requested_without_its_filename(bot, monkeypatch):
+    vault, worker = bot
+    archived_photos(
+        vault,
+        worker,
+        monkeypatch,
+        {
+            "IMG20261206.jpg": ("达美乐披萨和鸡翅。", ["披萨", "达美乐"]),
+        },
+    )
+    monkeypatch.setattr(
+        worker.runner.agy,
+        "feishu_intent",
+        lambda *args: intent_output.validate_python(
+            {"intent": "search_and_send", "query": "达美乐"}
+        ),
+    )
+
+    act(worker, "给我发一下达美乐的照片", message="om_pizza_send", event="event_pizza_send")
+    assert replies(worker)[-1][1:3] == ("image", {"image_key": "fake_resource_id"})
+    assert worker.transport.uploads[-1][0] == "IMG20261206.jpg"
+
+    act(worker, "帮我找一下达美乐的照片", message="om_pizza_find", event="event_pizza_find")
+    assert "1. IMG20261206.jpg (Photos/Pets) — 达美乐披萨和鸡翅。" in replies(worker)[-1][2]["text"]
+    act(
+        worker,
+        "找到达美乐的照片但不要发给我",
+        message="om_pizza_no_send",
+        event="event_pizza_no_send",
+    )
+    assert replies(worker)[-1][1] == "text"
+    assert len(worker.transport.uploads) == 1
+
+    def offline(*args):
+        raise ApiError(503, "AGY_UNAVAILABLE", "The bridge is down.")
+
+    monkeypatch.setattr(worker.runner.agy, "feishu_intent", offline)
+    act(worker, "给我发一下达美乐的照片", message="om_pizza_offline", event="event_pizza_offline")
+    assert replies(worker)[-1][1:3] == ("image", {"image_key": "fake_resource_id"})
+    assert len(worker.transport.uploads) == 2
+
+
+def test_recent_reference_prefers_chat_archive_and_falls_back_to_managed_photo(bot, monkeypatch):
+    vault, worker = bot
+    Image.new("RGB", (32, 32)).save(vault.root / "unmanaged-photo.jpg")
+    vault.scan(vault.register())
+    photos = archived_photos(
+        vault,
+        worker,
+        monkeypatch,
+        {
+            "older.jpg": ("较早归档的照片。", ["旧照片", "相册"]),
+            "newer.png": ("最近归档的照片。", ["新照片", "相册"]),
+        },
+    )
+    recent = utcnow()
+    chat = {"chat_id": CHAT, "open_id": OPEN}
+    with worker.db.write() as conn:
+        conn.execute(
+            update(assets)
+            .where(assets.c.id == photos["older.jpg"]["id"])
+            .values(organized_at=recent - timedelta(hours=1))
+        )
+        conn.execute(
+            update(assets)
+            .where(assets.c.id == photos["newer.png"]["id"])
+            .values(organized_at=recent)
+        )
+        store.save_session(conn, chat, last_action_asset_id=photos["older.jpg"]["id"])
+    monkeypatch.setattr(
+        worker.runner.agy, "feishu_intent", lambda *args: pytest.fail("Reference called AGY")
+    )
+
+    for index, phrase in enumerate(("刚才那张", "刚才那个")):
+        act(worker, phrase, message=f"om_archive_{index}", event=f"event_archive_{index}")
+        assert replies(worker)[-1][1] == "image"
+        assert worker.transport.uploads[-1][0] == "older.jpg"
+
+    with worker.db.write() as conn:
+        store.save_session(conn, chat, last_action_asset_id=None)
+    for index, phrase in enumerate(("上一张", "刚发的", "把刚才那张照片再发给我一下")):
+        act(worker, phrase, message=f"om_latest_{index}", event=f"event_latest_{index}")
+        assert replies(worker)[-1][1] == "image"
+        assert worker.transport.uploads[-1][0] == "newer.png"
+
+
+def test_disabled_note_guidance_links_to_settings_when_configured(bot, monkeypatch):
+    _, worker = bot
+    message = "飞书笔记保存未启用，可在 Web 端「设置 → 飞书文件助手」开启「显式备忘文本存为笔记」。"
+    act(worker, "保存笔记 明天买菜", message="om_note", event="event_note")
+    assert replies(worker)[-1][2]["text"] == f"{message}\nhttp://192.168.2.231:5173/settings"
+    worker.config = replace(worker.config, feishu_web_base_url="")
+    monkeypatch.setattr(
+        worker.runner.agy,
+        "feishu_intent",
+        lambda *args: intent_output.validate_python({"intent": "save_note"}),
+    )
+    act(worker, "请帮我记下明天买菜", message="om_note_inferred", event="event_note_inferred")
+    assert replies(worker)[-1][2]["text"] == message
+
+
+def test_candidate_without_stored_reply_id_accepts_number_but_expired_list_does_not(bot):
+    vault, worker = bot
+    (vault.root / "selected.txt").write_text("available")
+    vault.scan(vault.register())
+    act(worker, "最近", message="om_build_list", event="event_build_list")
+    with worker.db.write() as conn:
+        conn.execute(update(feishu_sessions).values(candidate_reply_message_id=None))
+    act(worker, "1", message="om_missing_id", event="event_missing_id", parent="om_quoted")
+    assert worker.transport.uploads[-1][0] == "selected.txt"
+
+    with worker.db.write() as conn:
+        conn.execute(
+            update(feishu_sessions).values(candidates_expire_at=utcnow() - timedelta(seconds=1))
+        )
+    act(worker, "1", message="om_expired_list", event="event_expired_list")
+    assert "候选列表已失效" in replies(worker)[-1][2]["text"]
+    assert len(worker.transport.uploads) == 1
+
+
+def test_truncated_feishu_list_reports_full_result_count_and_shows_nine(bot, monkeypatch):
+    vault, worker = bot
+    for index in range(21):
+        (vault.root / f"catalogue-{index:02}.txt").write_text("Archive catalogue")
+    vault.scan(vault.register())
+    monkeypatch.setattr(
+        worker.runner.agy,
+        "feishu_intent",
+        lambda *args: intent_output.validate_python(
+            {"intent": "search_and_send", "query": "catalogue"}
+        ),
+    )
+    act(worker, "给我发一下 catalogue 的文件", message="om_many", event="event_many")
+    assert worker.transport.uploads == []
+    result = replies(worker)[-1][2]["text"]
+    assert "（共 21 条，仅展示前 9 条，可补充关键词缩小范围）" in result
+    assert result.count(".txt") == 9
+    with worker.db.read() as conn:
+        assert len(json.loads(conn.scalar(select(feishu_sessions.c.candidate_asset_ids_json)))) == 9
