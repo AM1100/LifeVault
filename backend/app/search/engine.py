@@ -4,7 +4,14 @@ from unicodedata import name
 
 from sqlalchemy import column, literal, literal_column, or_, select, table
 
-from app.models.tables import asset_chunks, asset_contents, assets, data_sources
+from app.models.tables import (
+    asset_chunks,
+    asset_contents,
+    asset_tags,
+    assets,
+    data_sources,
+    tags,
+)
 from app.repositories.assets import paginate, summaries
 from app.search.snippets import matcher, snippet
 from app.search.tokenizer import match_expression, query_tokens
@@ -28,8 +35,13 @@ def keyword_rows(conn, base, query, tokens, page, size):
             .order_by(rank, assets.c.modified_at.desc(), assets.c.id)
         )
         rows, total = paginate(ranked, conn, page, size)
-    if tokens and len(query) <= 2 and not total:
+    if tokens and len(query) <= 32 and not total:
         fallback = True
+        tag_matches = assets.c.id.in_(
+            select(asset_tags.c.asset_id)
+            .join(tags, tags.c.id == asset_tags.c.tag_id)
+            .where(tags.c.name.contains(query, autoescape=True))
+        )
         matches = or_(
             *(
                 field.contains(query, autoescape=True)
@@ -39,7 +51,8 @@ def keyword_rows(conn, base, query, tokens, page, size):
                     assets.c.summary,
                     raw,
                 )
-            )
+            ),
+            tag_matches,
         )
         rows, total = paginate(
             base.where(matches)
