@@ -17,7 +17,7 @@ from app.core.path_guard import DIRECTORY_FLAGS, parent_fd
 from app.core.source_mount import EMPTY_ROOT_ERROR, MountProblem, access_problem, source_mount
 from app.database.engine import new_id, utcnow
 from app.extractors.base import Extraction
-from app.extractors.formats import asset_type
+from app.extractors.formats import asset_type, extractor_for
 from app.models.tables import assets, data_sources, index_jobs
 from app.repositories import sources
 from app.repositories.assets import put_indexed_asset, remove_assets, utf8_filename
@@ -84,6 +84,10 @@ def delta(files, prior, obscured):
             prior[relative]["size_bytes"] != info.st_size
             or prior[relative]["mtime_ns"] != info.st_mtime_ns
             or json.loads(prior[relative]["metadata_json"]).get("_ctime_ns") != info.st_ctime_ns
+            or (
+                prior[relative]["extraction_status"] == "unsupported"
+                and extractor_for(prior[relative]["extension"]) is not None
+            )
         )
     ]
     return gone, added, modified

@@ -1,8 +1,14 @@
 from io import BytesIO
 
 from app.extractors.base import MAX_PDF_PAGES, MAX_TEXT, BaseExtractor, Extraction
+from app.extractors.ooxml import OFFICE_TYPES, OfficeExtractor
 
-TEXT_TYPES = {".txt": "text/plain", ".md": "text/markdown", ".markdown": "text/markdown"}
+TEXT_TYPES = {
+    ".txt": "text/plain",
+    ".md": "text/markdown",
+    ".markdown": "text/markdown",
+    ".csv": "text/csv",
+}
 CODE_TYPES = {
     ".py": "text/x-python",
     ".c": "text/x-c",
@@ -10,6 +16,25 @@ CODE_TYPES = {
     ".js": "text/javascript",
     ".ts": "text/typescript",
     ".json": "application/json",
+    ".sh": "text/x-shellscript",
+    ".bash": "text/x-shellscript",
+    ".yaml": "application/yaml",
+    ".yml": "application/yaml",
+    ".toml": "application/toml",
+    ".sql": "application/sql",
+    ".html": "text/html",
+    ".htm": "text/html",
+    ".css": "text/css",
+    ".go": "text/x-go",
+    ".rs": "text/x-rust",
+    ".java": "text/x-java-source",
+    ".jsx": "text/jsx",
+    ".tsx": "text/tsx",
+    ".h": "text/x-c",
+    ".hpp": "text/x-c++",
+    ".ini": "text/plain",
+    ".conf": "text/plain",
+    ".xml": "application/xml",
 }
 IMAGE_TYPES = {
     ".jpg": "image/jpeg",
@@ -20,6 +45,10 @@ IMAGE_TYPES = {
 
 
 def asset_type(extension: str, directory: str) -> tuple[str, str]:
+    if extension in OFFICE_TYPES:
+        return "documents", OFFICE_TYPES[extension]
+    if extension == ".csv":
+        return "documents", TEXT_TYPES[extension]
     if extension in TEXT_TYPES:
         category = "documents" if directory.split("/")[0].casefold() == "documents" else "notes"
         return category, TEXT_TYPES[extension]
@@ -117,6 +146,8 @@ class ImageExtractor(BaseExtractor):
 def extractor_for(extension: str) -> BaseExtractor | None:
     if extension in TEXT_TYPES or extension in CODE_TYPES:
         return TextExtractor()
+    if extension in OFFICE_TYPES:
+        return OfficeExtractor(extension)
     if extension == ".pdf":
         return PdfExtractor()
     if extension in IMAGE_TYPES:
