@@ -509,6 +509,10 @@ class Assistant:
             [UploadFile(stream, filename=unique_name)],
             INBOX,
             after_publish=record,
+            channel={"text": "feishu_note", "image": "feishu_image"}.get(
+                row["message_type"], "feishu_file"
+            ),
+            origin_key=row["id"],
         )
 
     def follow_up(self, row, session, settings):

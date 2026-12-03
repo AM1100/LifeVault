@@ -12,13 +12,14 @@ from sqlalchemy import select, update
 
 from app.ai.embedding_jobs import queue_new_embeddings
 from app.ai.organize_jobs import queue_inbox
+from app.automation.events import asset_facts, publish_for_job
 from app.core.errors import ApiError
 from app.core.path_guard import DIRECTORY_FLAGS, parent_fd
 from app.core.source_mount import EMPTY_ROOT_ERROR, MountProblem, access_problem, source_mount
 from app.database.engine import new_id, utcnow
 from app.extractors.base import Extraction
 from app.extractors.formats import asset_type, extractor_for
-from app.models.tables import assets, data_sources, index_jobs
+from app.models.tables import assets, data_sources, inbox_items, index_jobs
 from app.repositories import sources
 from app.repositories.assets import put_indexed_asset, remove_assets, utf8_filename
 from app.search.tokenizer import segment
@@ -238,6 +239,9 @@ class Scanner:
                     finished_at=now,
                 )
             )
+            was_unavailable = conn.scalar(
+                select(data_sources.c.status).where(data_sources.c.id == source_id)
+            ) in {"unmounted", "permission_denied", "inaccessible"}
             conn.execute(
                 update(data_sources)
                 .where(data_sources.c.id == source_id)
@@ -247,6 +251,17 @@ class Scanner:
                     last_error=None,
                 )
             )
+            if was_unavailable:
+                publish_for_job(
+                    conn,
+                    job_id,
+                    "storage.recovered",
+                    f"storage.recovered:{job_id}",
+                    {
+                        "source_id": source_id,
+                        "storage_status": "healthy",
+                    },
+                )
             queue_new_embeddings(conn, source_id)
             queue_inbox(conn, self.guard, source_id, self.config)
 
@@ -307,6 +322,42 @@ class Scanner:
                 if stale_move:
                     remove_assets(conn, [stale_move["id"]])
                 put_indexed_asset(conn, previous, values, extraction, segmented)
+                receipt = conn.execute(
+                    select(inbox_items.c.id, inbox_items.c.channel)
+                    .where(
+                        inbox_items.c.source_id == job["source_id"],
+                        inbox_items.c.relative_path == relative,
+                        inbox_items.c.asset_id.is_(None),
+                        inbox_items.c.status == "RECEIVED",
+                    )
+                    .order_by(inbox_items.c.created_at.desc())
+                    .limit(1)
+                ).first()
+                if receipt:
+                    conn.execute(
+                        update(inbox_items)
+                        .where(inbox_items.c.id == receipt.id)
+                        .values(asset_id=asset_id, sha256=digest or None, updated_at=now)
+                    )
+                if status == "indexed":
+                    facts = asset_facts(conn, asset_id)
+                    if receipt:
+                        facts.update(channel=receipt.channel, inbox_item_id=receipt.id)
+                    publish_for_job(
+                        conn,
+                        job["id"],
+                        "asset.indexed",
+                        f"asset.indexed:{job['id']}:{asset_id}",
+                        facts,
+                    )
+                    if facts["is_duplicate"]:
+                        publish_for_job(
+                            conn,
+                            job["id"],
+                            "asset.duplicate_detected",
+                            f"asset.duplicate_detected:{asset_id}:{digest}",
+                            facts,
+                        )
                 counter = (
                     index_jobs.c.failed_files
                     if status == "failed"

@@ -7,12 +7,16 @@ from itertools import count
 from pathlib import Path
 from unicodedata import category
 
+from sqlalchemy import insert
 from starlette.datastructures import UploadFile
 
+from app.automation.events import publish
 from app.core.errors import ApiError
 from app.core.multipart import upload_too_large
 from app.core.path_guard import PathGuard, excluded, open_directory_at, sensitive
-from app.database.engine import Database, new_id
+from app.database.engine import Database, new_id, utcnow
+from app.extractors.formats import asset_type
+from app.models.tables import inbox_items
 from app.repositories import jobs, sources
 from app.schemas.output import UploadedFile, UploadResponse
 
@@ -162,6 +166,8 @@ def save_uploads(
     subdir: str | None,
     *,
     after_publish=None,
+    channel="web_upload",
+    origin_key=None,
 ) -> UploadResponse:
     folder = upload_subdir(subdir)
     names = [upload_name(file.filename) for file in files]
@@ -198,6 +204,43 @@ def save_uploads(
                 staging.close()
                 verify_destination(guard, root_fd, directory_fd, folder)
                 job = jobs.queue(conn, source["id"], "incremental")
+                for ordinal, item in enumerate(uploaded):
+                    receipt = new_id()
+                    key = f"{origin_key}:{ordinal}" if origin_key else receipt
+                    category, mime_type = asset_type(Path(item.filename).suffix.lower(), folder)
+                    now = utcnow()
+                    conn.execute(
+                        insert(inbox_items).values(
+                            id=receipt,
+                            channel=channel,
+                            origin_key=key,
+                            source_id=source["id"],
+                            status="RECEIVED",
+                            filename=item.filename,
+                            relative_path=item.relative_path,
+                            size_bytes=item.size_bytes,
+                            mime_type=mime_type,
+                            created_at=now,
+                            updated_at=now,
+                        )
+                    )
+                    publish(
+                        conn,
+                        "asset.received",
+                        f"asset.received:{receipt}",
+                        {
+                            "inbox_item_id": receipt,
+                            "source_id": source["id"],
+                            "job_id": job["id"],
+                            "channel": channel,
+                            "filename": item.filename,
+                            "relative_path": item.relative_path,
+                            "size_bytes": item.size_bytes,
+                            "file_type": category,
+                            "extension": Path(item.filename).suffix.lower(),
+                        },
+                        at=now,
+                    )
                 if after_publish is not None:
                     after_publish(conn, source["id"], job["id"], uploaded)
             rollback.pop_all()

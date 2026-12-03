@@ -9,6 +9,9 @@ from app.ai.embedder import TextModels
 from app.ai.embedding_jobs import queue_photo_backfill, run_embeddings
 from app.ai.ocr_jobs import initialize_catalog, run_ocr
 from app.ai.organize_jobs import run_organize
+from app.automation.engine import Engine
+from app.automation.events import publish_for_job
+from app.automation.schedule import schedule_daily
 from app.core.errors import ApiError
 from app.core.source_mount import MountProblem
 from app.database.engine import utcnow
@@ -30,6 +33,7 @@ class JobRunner:
         self.text_models = TextModels(config.models_dir)
         self.agy = AgyClient(config, db)
         self.scanner = Scanner(db, config, guard, self.parser)
+        self.automation = Engine(db, config, guard)
         self.stop_signal = Event()
         self.work = Event()
         self.thread = Thread(target=self.run, name="lifevault-indexer", daemon=True)
@@ -51,13 +55,21 @@ class JobRunner:
         self.thread.join()
 
     def run(self):
+        next_schedule = 0.0
         try:
             while not self.stop_signal.is_set():
                 self.work.clear()
                 try:
+                    moment = monotonic()
+                    if moment >= next_schedule:
+                        next_schedule = moment + 60
+                        schedule_daily(self.db, utcnow())
+                    automated = self.automation.step()
                     job = self.claim()
                     if job:
                         self.execute(job)
+                        self.report_job_failure(job)
+                    if job or automated:
                         continue
                 except Exception:
                     logger.error("The index runner could not access its queue.")
@@ -148,6 +160,30 @@ class JobRunner:
                         )
                         .values(status=exc.source_status, last_error=exc.message)
                     )
+                    publish_for_job(
+                        conn,
+                        job["id"],
+                        "storage.unavailable",
+                        f"storage.unavailable:{job['id']}",
+                        {
+                            "source_id": job["source_id"],
+                            "storage_status": exc.source_status,
+                        },
+                    )
+
+    def report_job_failure(self, job):
+        with self.db.read() as conn:
+            failed = conn.scalar(select(index_jobs.c.status).where(index_jobs.c.id == job["id"]))
+        if failed != "failed":
+            return
+        with self.db.write() as conn:
+            publish_for_job(
+                conn,
+                job["id"],
+                "task.failed",
+                f"task.failed:{job['id']}",
+                {"job_id": job["id"], "source_id": job["source_id"]},
+            )
 
     def run_dedup(self, job):
         with self.db.write() as conn:

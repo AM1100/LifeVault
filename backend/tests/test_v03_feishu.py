@@ -173,7 +173,7 @@ def test_0005_upgrade_preserves_existing_assets_and_matches_models(tmp_path):
             )
             command.upgrade(config, "head")
             command.check(config)
-            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0006"
+            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0007"
             assert (
                 conn.scalar(text("SELECT value_json FROM settings WHERE key='theme'")) == '"light"'
             )

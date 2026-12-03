@@ -11,6 +11,7 @@ from starlette.middleware.cors import CORSMiddleware
 from app.api.v1 import (
     assets,
     auth,
+    automations,
     backups,
     duplicates,
     feishu,
@@ -179,6 +180,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     for module in (
         system,
         auth,
+        automations,
         sources,
         assets,
         search,

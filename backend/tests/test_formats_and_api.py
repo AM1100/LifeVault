@@ -233,7 +233,7 @@ def test_sqlite_pragmas_and_migration(vault):
         }
         for key, value in expected.items():
             assert conn.exec_driver_sql(f"PRAGMA {key}").scalar() == value
-        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0006"
+        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0007"
         assert "unicode61" in conn.scalar(
             text(
                 "SELECT sql FROM sqlite_master WHERE name = 'assets_fts'",

@@ -5,6 +5,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.ai.embedding_jobs import queue_new_embeddings
+from app.automation.events import asset_facts, publish_for_job
 from app.core.errors import ApiError
 from app.core.source_mount import source_mount
 from app.database.engine import utcnow
@@ -237,6 +238,14 @@ def run_ocr(runner, job, check_cancel):
         with runner.db.write() as conn:
             runner.scanner.require_running(conn, job_id)
             if save_result(conn, record, result):
+                facts = asset_facts(conn, asset_id)
+                publish_for_job(
+                    conn,
+                    job_id,
+                    "asset.ocr_completed",
+                    f"asset.ocr_completed:{job_id}:{asset_id}",
+                    facts,
+                )
                 successes += 1
             else:
                 failures += 1

@@ -110,7 +110,7 @@ def test_0005_upgrade_adds_metrics_and_preserves_existing_data(tmp_path):
             )
             command.upgrade(config, "head")
             command.check(config)
-            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0006"
+            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0007"
             assert (
                 conn.scalar(text("SELECT value_json FROM settings WHERE key='theme'")) == '"light"'
             )
@@ -130,6 +130,11 @@ def test_0005_upgrade_adds_metrics_and_preserves_existing_data(tmp_path):
                 "total_tokens",
                 "error_message",
                 "created_at",
+                "request_id",
+                "trigger_source",
+                "retry_count",
+                "fallback_reason",
+                "tokens_estimated",
             }
     finally:
         db.engine.dispose()

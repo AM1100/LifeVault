@@ -11,7 +11,9 @@ from tempfile import mkstemp
 from threading import Lock
 
 from sqlalchemy import delete, insert, select, update
+from sqlalchemy.exc import SQLAlchemyError
 
+from app.automation.events import publish
 from app.core.errors import ApiError, missing
 from app.core.path_guard import FILE_FLAGS, PathGuard, open_directory_at, parent_fd
 from app.database.engine import Database, new_id, timestamp, utcnow
@@ -121,6 +123,26 @@ def prepared_restore(
             "error_message=NULL, total_files=0, processed_files=0, succeeded_files=0, failed_files=0 "
             "WHERE status IN ('scanning', 'parsing')"
         )
+        # The snapshot cannot establish whether a file operation or delivery happened later.
+        candidate.execute(
+            "UPDATE automation_events SET status='quarantined' WHERE status='pending'"
+        )
+        candidate.execute(
+            "UPDATE automation_action_runs SET status='failed', error_message='AUTOMATION_RESTORE_REVIEW', "
+            "finished_at=CURRENT_TIMESTAMP WHERE status IN ('pending', 'retrying')"
+        )
+        candidate.execute(
+            "UPDATE automation_runs SET status='failed', error_message='AUTOMATION_RESTORE_REVIEW', "
+            "finished_at=CURRENT_TIMESTAMP WHERE status IN ('queued', 'running')"
+        )
+        candidate.execute(
+            "UPDATE notification_outbox SET status='DELIVERY_UNKNOWN', lease_until=NULL, "
+            "updated_at=CURRENT_TIMESTAMP WHERE status IN ('PENDING', 'SENDING')"
+        )
+        candidate.execute(
+            "UPDATE asset_operations SET status='RECOVERY_REQUIRED', lease_until=NULL, worker_id=NULL, "
+            "updated_at=CURRENT_TIMESTAMP WHERE status IN ('PLANNED', 'VALIDATED', 'EXECUTING', 'UNDO_PENDING')"
+        )
     check_integrity(candidate)
     if candidate.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise sqlite3.DatabaseError("The backup contains invalid foreign keys.")
@@ -166,6 +188,8 @@ class BackupService:
                     raise
                 self.retain(directory, keep_last_n)
         except (sqlite3.Error, OSError) as exc:
+            with suppress(SQLAlchemyError), self.db.write() as conn:
+                publish(conn, "backup.failed", f"backup.failed:{new_id()}", {})
             raise ApiError(
                 503, "BACKUP_CREATE_FAILED", "Unable to create a database backup."
             ) from exc

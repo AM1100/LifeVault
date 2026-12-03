@@ -6,6 +6,7 @@ from contextlib import suppress
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
+from app.automation.events import asset_facts, publish_for_job
 from app.core.errors import ApiError
 from app.core.organize_paths import INBOX
 from app.database.engine import utcnow
@@ -13,6 +14,9 @@ from app.models.tables import (
     asset_contents,
     asset_tags,
     assets,
+    automation_action_runs,
+    automation_rules,
+    inbox_items,
     index_jobs,
     organize_job_assets,
     tags,
@@ -60,13 +64,35 @@ def queue_inbox(conn, guard, source_id, config):
         return
     if not preferences(conn)["ai_organize_enabled"]:
         return
-    ids = conn.scalars(
+    candidates = (
         inbox_candidates(conn, guard)
         .with_only_columns(assets.c.id)
         .where(
             assets.c.organize_status == "unorganized",
         )
-    ).all()
+    )
+    feishu_rule_actions = conn.scalar(
+        select(automation_rules.c.actions_json).where(
+            automation_rules.c.id == "feishu-organize",
+            automation_rules.c.trigger == "asset.indexed",
+            automation_rules.c.current.is_(True),
+            automation_rules.c.enabled.is_(True),
+            automation_rules.c.dry_run.is_(False),
+        )
+    )
+    if feishu_rule_actions and any(
+        action["type"] in {"organize", "suggest_archive"}
+        for action in json.loads(feishu_rule_actions)
+    ):
+        candidates = candidates.where(
+            ~select(inbox_items.c.id)
+            .where(
+                inbox_items.c.asset_id == assets.c.id,
+                inbox_items.c.channel.in_(("feishu_file", "feishu_image", "feishu_note")),
+            )
+            .exists()
+        )
+    ids = conn.scalars(candidates).all()
     if ids:
         enqueue(conn, guard, ids)
 
@@ -175,6 +201,19 @@ def process(runner, job_id, asset_id, check_cancel):
         if not config["ai_organize_enabled"]:
             raise ApiError(409, "ORGANIZE_DISABLED", "AI organization is disabled.")
         context = analysis_context(conn, record, config, guard=guard)
+        suggestion_only = (
+            conn.scalar(
+                select(automation_action_runs.c.id)
+                .where(
+                    automation_action_runs.c.job_id == job_id,
+                    automation_action_runs.c.action_type.in_(("organize", "suggest_archive")),
+                    func.json_extract(automation_action_runs.c.result_json, "$.asset_id")
+                    == asset_id,
+                )
+                .limit(1)
+            )
+            is not None
+        )
 
     initial = record["updated_at"], record["relative_path"]
     try:
@@ -190,6 +229,10 @@ def process(runner, job_id, asset_id, check_cancel):
             if len(path) > current["ai_max_folder_depth"]:
                 raise ApiError(
                     409, "ORGANIZE_REVIEW_REQUIRED", "The suggestion exceeds the folder depth."
+                )
+            if suggestion_only:
+                raise ApiError(
+                    409, "ORGANIZE_REVIEW_REQUIRED", "Automation only requested a suggestion."
                 )
             verify_auto_destination(guard, path, decision, current)
             move_asset(
@@ -210,6 +253,13 @@ def process(runner, job_id, asset_id, check_cancel):
             row = managed_asset(conn, guard, asset_id)
             if (row["updated_at"], row["relative_path"]) == initial:
                 save_review(conn, row, decision)
+                publish_for_job(
+                    conn,
+                    job_id,
+                    "asset.pending_review",
+                    f"asset.pending_review:{job_id}:{asset_id}",
+                    asset_facts(conn, asset_id),
+                )
         return None
     except ApiError as exc:
         check_cancel()
