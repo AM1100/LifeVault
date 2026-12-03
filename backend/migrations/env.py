@@ -4,9 +4,28 @@ from app.core.config import Config
 from app.database.engine import Database
 from app.models.tables import metadata
 
+# The migration owns the virtual table and SQLite owns its shadow tables.
+FTS_TABLES = {
+    "assets_fts",
+    "assets_fts_config",
+    "assets_fts_content",
+    "assets_fts_data",
+    "assets_fts_docsize",
+    "assets_fts_idx",
+}
+
+
+def include_name(name, type_, _parent_names):
+    return type_ != "table" or name not in FTS_TABLES
+
 
 def migrate(connection):
-    context.configure(connection=connection, target_metadata=metadata, transactional_ddl=True)
+    context.configure(
+        connection=connection,
+        target_metadata=metadata,
+        transactional_ddl=True,
+        include_name=include_name,
+    )
     with context.begin_transaction():
         context.run_migrations()
 

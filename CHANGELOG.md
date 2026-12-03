@@ -11,3 +11,8 @@ All notable changes to LifeVault are documented in this file.
 - **Phase 4 (Security Hardening)**: Added security response headers middleware (`X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`, `/api/v1/*` CSP), production `Secure` cookie defaults & non-loopback warning, pagination cap (`page <= 1000`), RFC 6266 sanitized `Content-Disposition`, and verified immediate FTS5 row deletion on removed files.
 - **Phase 5 (Deployment)**: Multi-stage non-root `backend/Dockerfile`, `frontend/Dockerfile` (`nginx-unprivileged`), `frontend/nginx.conf`, and Debian 12 resource-capped `compose.yaml` (`:ro` asset mount, persistent SQLite volume, isolated from Emanon).
 - **Phase 6 (QA & Acceptance)**: Independent QA/security/performance suite (`tests/test_qa_acceptance.py`, 17 tests), `docs/QA_PLAN.md`, `docs/QA_REPORT.md`, `docs/PERFORMANCE_REPORT.md`, `docs/TESTING.md`, and `docs/BUG_TRACKER.md`.
+- **RC1 Release Acceptance**:
+  - Verified exact DB reflection match (10 core tables + `assets_fts` + `alembic_version`) and fixed Alembic `include_object` filtering (`alembic check` clean).
+  - Hardened startup/registration guard to prevent writable thumbnail cache from overlapping any allowlisted source root (P0 safety fix) and added unbootstrapped fresh-DB startup warning.
+  - Executed real Docker Compose deployment on non-root containers (`uid=1000` / `uid=101`), `:ro` mount enforcement, live concurrent search, SQLite online backup integrity check, and container restart persistence.
+  - Eliminated duplicate edge security headers on `/api/*` in `frontend/nginx.conf` (`LV-109`), added `frontend/.dockerignore`, updated `README.md` / `.env.example`, and published `docs/RC1_ACCEPTANCE_REPORT.md` (76 automated tests, 0 failures).

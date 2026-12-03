@@ -268,3 +268,61 @@ def test_headers_on_cors_errors_and_documentation(config):
         docs = client.get("/docs")
         assert docs.status_code == 200 and docs.headers["x-content-type-options"] == "nosniff"
         assert "content-security-policy" not in docs.headers
+
+
+def test_startup_rejects_thumbnail_cache_over_an_allowed_root(config):
+    root = config.allowed_roots[0]
+    source_file = root / ("00000000-0000-0000-0000-000000000001-" + "a" * 64 + ".png")
+    source_file.write_bytes(b"original photo")
+
+    with pytest.raises(ValueError, match="thumbnail directory cannot contain"):
+        with TestClient(create_app(replace(config, thumbnail_dir=root))):
+            pytest.fail("Startup accepted an overlapping thumbnail directory.")
+
+    assert source_file.read_bytes() == b"original photo"
+    assert not config.db_path.exists()
+
+
+def test_sources_must_be_disjoint_from_writable_storage(config, tmp_path):
+    from tests.conftest import Vault
+
+    original = config.allowed_roots[0]
+    config = replace(config, allowed_roots=(tmp_path,))
+    with TestClient(create_app(config)) as client:
+        login = client.post(f"{API}/auth/login", json={"username": "admin", "password": PASSWORD})
+        csrf = {"X-CSRF-Token": login.json()["csrf_token"]}
+        rejected = client.post(
+            f"{API}/sources",
+            headers=csrf,
+            json={"name": "overlaps app", "root_path": str(tmp_path)},
+        )
+        assert rejected.status_code == 403
+        assert rejected.json()["error"]["code"] == "PATH_EXCLUDED"
+        Vault(client, original, config, csrf).register()
+
+    original_cache = original / "children"
+    original_cache.mkdir()
+    source_file = original_cache / ("00000000-0000-0000-0000-000000000001-" + "b" * 64 + ".webp")
+    source_file.write_bytes(b"original image")
+    with pytest.raises(ValueError, match="writable storage overlaps a registered source"):
+        with TestClient(create_app(replace(config, thumbnail_dir=original_cache))):
+            pytest.fail("Startup accepted a cache inside an existing source.")
+    assert source_file.read_bytes() == b"original image"
+
+
+def test_fresh_boot_without_admin_password_warns_and_allows_later_bootstrap(config, caplog):
+    with TestClient(create_app(replace(config, admin_password=None))) as client:
+        assert client.get(f"{API}/health").status_code == 200
+        bad = client.post(f"{API}/auth/login", json={"username": "admin", "password": PASSWORD})
+        assert bad.status_code == 401
+        assert "No admin account exists. Set LIFEVAULT_ADMIN_PASSWORD and restart." in caplog.text
+        assert PASSWORD not in caplog.text
+
+    caplog.clear()
+    with TestClient(create_app(config)) as client:
+        login = client.post(f"{API}/auth/login", json={"username": "admin", "password": PASSWORD})
+        assert login.status_code == 200
+    with TestClient(create_app(replace(config, admin_password=None))) as client:
+        login = client.post(f"{API}/auth/login", json={"username": "admin", "password": PASSWORD})
+        assert login.status_code == 200
+        assert "No admin account exists." not in caplog.text

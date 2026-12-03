@@ -10,7 +10,12 @@ PRAGMA temp_store = MEMORY;
 ```
 Compatibility rule: Avoid SQLite 3.45+ only syntax so the schema runs identically on CachyOS (`3.54.1`) and Debian 12 containers (`3.40.x`).
 
-## 2. Core Tables
+## 2. Core Tables (10 Core Tables + `assets_fts` + `alembic_version`)
+
+Exact schema inventory verified by reflection (`Alembic 0001_initial.py` == SQLAlchemy ORM):
+- **10 core tables** (68 columns, 7 `ON DELETE CASCADE` FKs, 4 `UNIQUE` constraints, 5 explicit indexes): `users`, `sessions`, `data_sources`, `assets`, `asset_contents`, `tags`, `asset_tags`, `index_jobs`, `access_history`, `settings`
+- **1 virtual table**: `assets_fts` (backed by 5 SQLite FTS5 internal shadow tables) + trigger `assets_fts_delete` (`AFTER DELETE ON assets`)
+- **1 migration table**: `alembic_version` (12 logical tables / 17 physical tables in `PRAGMA table_list`)
 
 ### `users` (Single-admin v0.1 auth)
 - `id` TEXT PK (UUID)

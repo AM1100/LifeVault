@@ -21,6 +21,7 @@
 | LV-006 | P2 | Search / query | Pure-punctuation / empty-token queries could reach FTS5 as an empty MATCH. Now short-circuited. | **FIXED** | backend | `test_sec_punctuation_query_returns_empty_200` — `*():`, `***`, `""""`, `():-+`, `AND OR NEAR`, `%%%` → all **200 with 0 hits**, no 500. |
 | LV-007 | P2 | Download / preview | No `Content-Disposition` construction → CRLF / filename injection unverified. Now RFC 6266 encoded. | **FIXED** | backend | `test_sec_download_content_disposition_rfc6266` — `attachment; filename="quote_and_slash_ __ report.md"; filename*=UTF-8''…`, CR/LF/quotes/backslash stripped from the ASCII fallback. |
 | LV-008 | P3 | Docs | `AGENTS.md` ownership map did not list `QA_PLAN.md` / `TESTING.md` / `BUG_TRACKER.md`. | OPEN | lead | Code review of `AGENTS.md` against the `docs/` tree. Now also `QA_REPORT.md`, `PERFORMANCE_REPORT.md`. |
+| LV-109 | P3 | Deployment / headers | RC1 live edge duplicates security headers: nginx sets `X-Content-Type-Options` and `X-Frame-Options` (`frontend/nginx.conf:9-10`) **and** the app middleware sets the same pair (`backend/app/core/middleware.py:5-6`), so responses carry each twice (`nosniff, nosniff`). Harmless (browsers use the first match) but it doubles payload on every response and makes the effective policy depend on two places. | OPEN | backend + deploy | `tests/test_rc1_live_docker.py::test_security_headers_not_duplicated` (currently `xfail`) — pick one owner: drop the nginx duplicates, or drop the app duplicates for nginx-fronted routes. |
 
 ## Verified-good controls (regression tests must stay green)
 
@@ -34,6 +35,8 @@
 | LV-106 | — | Search | All FTS5 input is quote-escaped and bound — no MATCH injection. | VERIFIED | backend | `test_sec_punctuation_query_returns_empty_200`, `backend/tests/test_security.py`. |
 | LV-107 | — | Search | All 7 mandatory keywords + 1-char CJK fallback resolve correctly. | VERIFIED | backend | `test_search_all_seven_mandatory_keywords`, `test_search_single_cjk_char_fallback` — 极限 9, 电机 8, Python 5, Linux 1, DeepSeek 1, Python 列表 4, 电机驱动芯片 1, 电 8 (fallback). |
 | LV-108 | — | Performance | Idle RSS < 300 MB and search P95 < 300 ms. | VERIFIED | backend | `test_perf_rss_and_search_p95`, `test_perf_thousand_document_scale` — RSS 150.3 MB / 153.9 MB, P95 3.68 ms / 8.03 ms. |
+| LV-110 | — | Auth | Login brute-force throttling works: 10 attempts / 300 s per client, `429` with `Retry-After: <seconds>`. | VERIFIED | backend | `test_live_login_rate_limit_enforced` (live Docker) — 10x401 then 429 + Retry-After. |
+| LV-111 | — | Live deploy | RC1 Compose stack serves real PDF preview (`%PDF` magic, `application/pdf`), PNG thumbnails, and originals with RFC 6266 `Content-Disposition`. | VERIFIED | deploy | `test_live_pdf_preview_bytes`, `test_live_image_thumbnail`, `test_live_original_download_disposition`. |
 
 ## Phase 0 → 6 checklist
 

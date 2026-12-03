@@ -1,5 +1,6 @@
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -44,6 +45,8 @@ def response_for(exc: ApiError):
 def reconcile_policy(db, guard):
     with db.write() as conn:
         records = conn.execute(select(data_sources)).mappings().all()
+        if any(guard.overlaps_writable_storage(Path(source["root_path"])) for source in records):
+            raise ValueError("LifeVault's writable storage overlaps a registered source.")
         for source in records:
             try:
                 guard.source(source["root_path"], registered=True)
@@ -70,12 +73,12 @@ def create_app(config: Config | None = None) -> FastAPI:
                 "Secure cookies are disabled for a non-loopback bind. "
                 "Use HTTPS and set LIFEVAULT_COOKIE_SECURE=true."
             )
-        db = Database(config.db_path)
         guard = PathGuard(config)
+        db = Database(config.db_path)
         try:
             db.migrate()
-            guard.cache_root.mkdir(parents=True, exist_ok=True)
             reconcile_policy(db, guard)
+            guard.cache_root.mkdir(parents=True, exist_ok=True)
             app.state.config = config
             app.state.db = db
             app.state.guard = guard

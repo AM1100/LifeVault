@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import logging
 import secrets
 from collections import OrderedDict, deque
 from datetime import timedelta
@@ -14,6 +15,8 @@ from app.database.engine import Database, new_id, utcnow
 from app.models.tables import sessions, users
 
 ITERATIONS = 390_000
+logger = logging.getLogger(__name__)
+
 SESSION_COOKIE = "lv_session"
 CSRF_COOKIE = "lv_csrf"
 
@@ -91,21 +94,23 @@ class Auth:
         self.dummy_hash = password_hash(secrets.token_urlsafe(32))
 
     def bootstrap(self) -> None:
-        password = self.config.admin_password
-        if not password:
-            return
         with self.db.write() as conn:
-            if conn.scalar(select(users.c.id).limit(1)) is None:
-                now = utcnow()
-                conn.execute(
-                    insert(users).values(
-                        id=new_id(),
-                        username=self.config.admin_username,
-                        password_hash=password_hash(password),
-                        created_at=now,
-                        updated_at=now,
-                    )
+            if conn.scalar(select(users.c.id).limit(1)) is not None:
+                return
+            password = self.config.admin_password
+            if not password:
+                logger.warning("No admin account exists. Set LIFEVAULT_ADMIN_PASSWORD and restart.")
+                return
+            now = utcnow()
+            conn.execute(
+                insert(users).values(
+                    id=new_id(),
+                    username=self.config.admin_username,
+                    password_hash=password_hash(password),
+                    created_at=now,
+                    updated_at=now,
                 )
+            )
 
     def login(self, username: str, password: str, client: str) -> tuple[str, dict]:
         self.limiter.attempt(client)

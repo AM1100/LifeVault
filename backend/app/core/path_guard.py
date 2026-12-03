@@ -114,6 +114,15 @@ class PathGuard:
         self.private_paths = {
             Path(f"{db_path}{suffix}") for suffix in ("", "-wal", "-shm", "-journal")
         }
+        if any(root.is_relative_to(self.cache_root) for root in self.allowed_roots):
+            raise ValueError("The thumbnail directory cannot contain an allowed source root.")
+
+    def overlaps_writable_storage(self, root: Path) -> bool:
+        return (
+            self.cache_root.is_relative_to(root)
+            or root.is_relative_to(self.cache_root)
+            or any(path.is_relative_to(root) for path in self.private_paths)
+        )
 
     @staticmethod
     def canonical(path: Path) -> Path:
@@ -146,6 +155,10 @@ class PathGuard:
         self.check(canonical)
         if registered and canonical != path:
             raise ApiError(403, "SOURCE_ROOT_CHANGED", "The registered source path has changed.")
+        if self.overlaps_writable_storage(canonical):
+            raise ApiError(
+                403, "PATH_EXCLUDED", "The source overlaps LifeVault's writable storage."
+            )
         try:
             with parent_fd(canonical) as (fd, name):
                 directory = os.open(name, DIRECTORY_FLAGS, dir_fd=fd)

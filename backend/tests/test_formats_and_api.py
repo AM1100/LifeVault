@@ -273,3 +273,15 @@ def test_page_limit_applies_to_assets_search_and_jobs(vault):
             assert response.status_code == status
             if status == 422:
                 assert response.json()["error"]["details"]["fields"] == ["page"]
+
+
+def test_alembic_autogenerate_preserves_fts_tables(vault):
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.config import Config
+
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    with vault.client.app.state.db.read() as conn:
+        config.attributes["connection"] = conn
+        command.check(config)
