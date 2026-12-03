@@ -28,7 +28,6 @@ from app.schemas.output import (
 )
 from app.services import assets as service
 from app.services.deletions import delete_assets
-from app.services.uploads import save_uploads
 
 router = APIRouter(prefix="/assets", tags=["assets"])
 
@@ -132,12 +131,11 @@ async def upload(request: Request):
                 400, "UPLOAD_INVALID_FORM", "Send one or more files and an optional folder."
             )
         result = await run_in_threadpool(
-            save_uploads,
-            state.db,
-            state.guard,
+            state.inbox.ingest,
             state.config.max_bytes,
             files,
             subdir,
+            origin_key=request.headers.get("Idempotency-Key"),
         )
     finally:
         await form.close()

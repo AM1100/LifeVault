@@ -14,6 +14,8 @@ from app.core.errors import ApiError, missing
 from app.core.organize_paths import path_parts
 from app.core.path_guard import excluded, parent_fd
 from app.database.engine import new_id, timestamp, utcnow
+from app.inbox.ingest import require_mount
+from app.inbox.state import transition
 from app.models.tables import asset_contents, asset_tags, assets, organize_logs, tags
 from app.repositories import jobs, sources
 from app.repositories.assets import summaries, sync_fts, upload_source_id
@@ -79,7 +81,9 @@ def restore_move(src, source_fd, dest, dest_fd, expected):
         logger.error("A managed file move could not be rolled back; the moved file was retained.")
 
 
-def physical_move(conn, guard, row, directory, filename, patterns, handles, rollback):
+def physical_move(
+    conn, guard, row, directory, filename, patterns, handles, rollback, *, strict_target=False
+):
     root = guard.upload_root
     old = root.joinpath(*safe_parts(row["relative_path"]))
     target_dir = root.joinpath(*directory)
@@ -99,6 +103,8 @@ def physical_move(conn, guard, row, directory, filename, patterns, handles, roll
         if index == 1:
             name = filename
         else:
+            if strict_target:
+                raise ApiError(409, "INBOX_TARGET_CONFLICT", "The archive destination is occupied.")
             suffix = f" ({index}){extension}"
             room = 255 - len(suffix.encode())
             if room < 1:
@@ -207,6 +213,7 @@ def move_asset(
     expected=None,
     job_id=None,
     expected_move_id=None,
+    strict_target=False,
 ):
     options = options or {}
     try:
@@ -235,7 +242,10 @@ def move_asset(
                     filename = safe_parts(row["filename"], 1)[0]
                 if action == "auto_move":
                     verify_auto_destination(guard, directories, options, settings)
-                _, patterns = sources.policy(conn, guard, sources.row(conn, row["source_id"]))
+                source = sources.row(conn, row["source_id"])
+                mount_fd = handles.enter_context(guard.open_upload_root())
+                require_mount(source, mount_fd)
+                _, patterns = sources.policy(conn, guard, source)
                 relative, info = physical_move(
                     conn,
                     guard,
@@ -245,6 +255,7 @@ def move_asset(
                     patterns,
                     handles,
                     rollback,
+                    strict_target=strict_target,
                 )
                 now = utcnow()
                 path = Path(relative)
@@ -283,6 +294,13 @@ def move_asset(
                 if action == "auto_move":
                     values.update(suggestion_values(options))
                 conn.execute(update(assets).where(assets.c.id == asset_id).values(**values))
+                transition(
+                    conn,
+                    asset_id,
+                    "UNDONE" if action == "undo" else "ARCHIVED",
+                    relative=relative,
+                    filename=path.name,
+                )
                 stored_text = conn.scalar(
                     select(asset_contents.c.segmented_text).where(
                         asset_contents.c.asset_id == asset_id

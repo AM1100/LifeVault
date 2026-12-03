@@ -118,6 +118,22 @@ def prepared_restore(
         candidate.executemany(
             "INSERT INTO backup_records VALUES (?, ?, ?, ?, ?, ?, ?)", current_backups
         )
+        # Restore must not renew today's provider budget or a consumed single-use permission.
+        current_admissions = live.execute(
+            "SELECT request_id, budget_day, tier, trigger_source, status, reserved_tokens, "
+            "created_at, expires_at FROM ai_admissions WHERE budget_day >= date('now', '-1 day')"
+        ).fetchall()
+        candidate.executemany(
+            "INSERT INTO ai_admissions VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(request_id) DO UPDATE SET status=excluded.status, expires_at=excluded.expires_at",
+            current_admissions,
+        )
+        breaker = live.execute(
+            "SELECT key, cursor, next_run_at, updated_at FROM scheduler_state WHERE key='ai.agy.circuit'"
+        ).fetchone()
+        candidate.execute("DELETE FROM scheduler_state WHERE key='ai.agy.circuit'")
+        if breaker:
+            candidate.execute("INSERT INTO scheduler_state VALUES (?, ?, ?, ?)", breaker)
         candidate.execute(
             "UPDATE index_jobs SET status='pending', started_at=NULL, finished_at=NULL, paused_at=NULL, "
             "error_message=NULL, total_files=0, processed_files=0, succeeded_files=0, failed_files=0 "

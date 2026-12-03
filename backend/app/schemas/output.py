@@ -227,6 +227,15 @@ class Stats(BaseModel):
 
 
 class Settings(BaseModel):
+    ai_daily_bg_l2_limit: int
+    ai_daily_user_l2_limit: int
+    ai_daily_l3_limit: int
+    ai_l2_timeout_s: int
+    ai_l3_timeout_s: int
+    ai_circuit_failures: int
+    ai_circuit_cooldown_s: int
+    ai_data_policy: Literal["deny", "metadata_only", "snippet", "explicit_once"]
+    inbox_max_file_mb: int
     theme: Literal["dark", "light"]
     default_view_mode: Literal["list", "grid"]
     exclude_patterns_global: list[str]
@@ -256,6 +265,11 @@ class AgyCallSummary(BaseModel):
 
 class AgyCallLog(BaseModel):
     id: str
+    request_id: str | None
+    trigger_source: Literal["user", "background"] | None
+    retry_count: int
+    fallback_reason: str | None
+    tokens_estimated: bool
     task_type: Literal["organize", "feishu_intent", "feishu_qa"]
     tier: Literal["L2", "L3"]
     model: str

@@ -54,3 +54,8 @@ def source_mount(
         yield root, directory
     finally:
         os.close(directory)
+
+
+def mount_identity(fd):
+    info = os.fstat(fd)
+    return f"{info.st_dev}:{info.st_ino}:{getattr(os.fstatvfs(fd), 'f_fsid', 0)}"

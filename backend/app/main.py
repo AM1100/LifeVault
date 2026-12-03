@@ -16,6 +16,7 @@ from app.api.v1 import (
     duplicates,
     feishu,
     folders,
+    inbox,
     jobs,
     models,
     ocr,
@@ -34,6 +35,7 @@ from app.core.middleware import SecurityHeadersMiddleware
 from app.core.path_guard import PathGuard
 from app.database.engine import Database
 from app.feishu.worker import Worker
+from app.inbox.ingest import InboxIngestService
 from app.indexer.runner import JobRunner
 from app.indexer.watch import WatchManager
 from app.services.backups import BackupService
@@ -77,13 +79,17 @@ def create_app(config: Config | None = None) -> FastAPI:
             if guard.upload_root is not None:
                 with guard.open_upload_root(create_missing=True):
                     pass
+            app.state.inbox = InboxIngestService(db, guard)
+            app.state.inbox.recover()
             app.state.config = config
             app.state.db = db
             app.state.guard = guard
             app.state.auth = Auth(db, config)
             app.state.auth.bootstrap()
             app.state.runner = JobRunner(db, config, guard)
-            app.state.watch = WatchManager(db, guard, app.state.runner)
+            app.state.watch = WatchManager(
+                db, guard, app.state.runner, inbox=app.state.inbox, config=config
+            )
             app.state.feishu = Worker(db, config, guard, app.state.runner)
             app.state.backups = BackupService(
                 db, config.backup_dir, guard, restore_barrier=app.state.feishu.restore_barrier
@@ -191,6 +197,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         duplicates,
         feishu,
         folders,
+        inbox,
         backups,
         models,
         ocr,

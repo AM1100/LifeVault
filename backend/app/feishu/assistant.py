@@ -5,7 +5,6 @@ from contextlib import contextmanager
 from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
-from tempfile import TemporaryFile
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, uuid5
 
@@ -13,12 +12,14 @@ from PIL import Image, UnidentifiedImageError
 from sqlalchemy import func, or_, select
 from starlette.datastructures import UploadFile
 
+from app.ai.gateway import SENSITIVE_TEXT
 from app.ai.routing import qa_tier
 from app.core.errors import ApiError
 from app.database.engine import utcnow
 from app.feishu import store
 from app.feishu.contracts import command, grounded, safe_text
 from app.feishu.transport import FeishuUnavailable, Oversize
+from app.inbox.ingest import ChunkReader, image_extension, save_uploads, upload_name
 from app.models.tables import asset_contents, assets, data_sources, index_jobs, organize_logs
 from app.repositories.assets import asset_query, asset_row, summaries, upload_source_id
 from app.repositories.settings import preferences
@@ -27,18 +28,12 @@ from app.search.phrases import search_phrase
 from app.search.tokenizer import query_tokens
 from app.services.assets import open_original
 from app.services.organize import MOVE_ACTIONS, move_asset, safe_parts
-from app.services.uploads import save_uploads, target_directory, upload_name, verify_destination
 
 INBOX = "_inbox"
 MIB = 1024 * 1024
 IMAGE_LIMIT = 10_000_000
 FILE_LIMIT = 30_000_000
 LINK = re.compile(r"(?:https?://|www\.)[^\s]+|<[^>]+>", re.IGNORECASE)
-SENSITIVE_TEXT = re.compile(
-    r"(?i)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:credentials|secret|token|password|api[_-]?key)"
-    r"\s*[:=]\s*[^\s]+|sk-[A-Za-z0-9_-]{12,})"
-)
-
 IMAGE_HINT = re.compile(r"(?:[那这](?:一)?张图|(?:图片|照片|截图|图像)(?:[里中]|[\s。！？?!]*$))")
 PDF_HINT = re.compile(r"(?<![a-z0-9])pdf(?![a-z0-9])", re.IGNORECASE)
 CODE_HINT = re.compile(r"代码(?:[里中]|(?:文件|示例)?[\s。！？?!]*$)")
@@ -435,33 +430,33 @@ class Assistant:
             if note is not None:
                 self.save_inbox(row, session, BytesIO(note.encode()), "飞书笔记.md", maximum)
             else:
-                with target_directory(self.guard, INBOX) as (root_fd, directory_fd):
-                    verify_destination(self.guard, root_fd, directory_fd, INBOX)
-                    with TemporaryFile(dir=f"/proc/self/fd/{directory_fd}") as staged:
-                        with self.transport.download(
-                            row["message_id"], payload["key"], kind, maximum
-                        ) as chunks:
-                            total = 0
-                            for chunk in chunks:
-                                total += len(chunk)
-                                if total > maximum:
-                                    raise Oversize
-                                staged.write(chunk)
-                        if not total:
-                            raise FeishuUnavailable("FEISHU_EMPTY_ATTACHMENT")
-                        staged.seek(0)
-                        if kind == "image":
-                            extension = image_type(staged)
-                            if extension is None:
-                                self.reply(row, "图片格式或分辨率不受支持。")
-                                return False
-                            name = f"飞书图片{extension}"
-                        else:
-                            name = payload.get("name") or "飞书附件"
-                        self.save_inbox(row, session, staged, name, maximum)
+                with self.transport.download(
+                    row["message_id"], payload["key"], kind, maximum
+                ) as chunks:
+                    stream = ChunkReader(chunks)
+                    prefix = stream.peek(16)
+                    if not prefix:
+                        raise FeishuUnavailable("FEISHU_EMPTY_ATTACHMENT")
+                    if kind == "image":
+                        extension = image_extension(prefix)
+                        if extension is None:
+                            self.reply(row, "图片格式或分辨率不受支持。")
+                            return False
+                        name = f"飞书图片{extension}"
+                    else:
+                        name = payload.get("name") or "飞书附件"
+                    self.save_inbox(row, session, stream, name, maximum)
         except Oversize:
             self.reply(row, "附件超过收件箱接收上限。")
             return False
+        except ApiError as exc:
+            if exc.status == 413:
+                self.reply(row, "附件超过收件箱接收上限。")
+                return False
+            if exc.code == "INBOX_TYPE_MISMATCH":
+                self.reply(row, "附件内容和文件类型不符。")
+                return False
+            raise
         self.runner.notify()
         self.reply(row, "已保存到 LifeVault 收件箱，正在索引。")
         with self.db.write() as conn:
@@ -619,7 +614,7 @@ class Assistant:
             return
         store.finish(self.db, row, "completed", intent=reference["intent"], asset=asset)
 
-    def answer(self, row, question, query, matches, settings):
+    def answer(self, row, question, query, matches, settings, *, authorized_once=False):
         snippets = []
         references = {}
         terms = query_tokens(search_phrase(query))
@@ -678,7 +673,15 @@ class Assistant:
         tier = qa_tier(question, {asset["id"] for asset, _, _ in references.values()})
         model = settings["agy_l3_model"] if tier == "L3" else settings["agy_l2_model"]
         result = self.runner.agy.feishu_qa(
-            model, {"question": question, "snippets": snippets}, tier=tier
+            model,
+            {
+                "question": question,
+                "snippets": snippets,
+                "_asset_paths": [asset["relative_path"] for asset, _, _ in references.values()],
+                "_authorized_once": authorized_once,
+                "_authorization_key": f"feishu:{row['id']}" if authorized_once else None,
+            },
+            tier=tier,
         )
         claims = grounded(result, {item["id"]: item["text"] for item in snippets})
         lines = []
@@ -711,6 +714,16 @@ class Assistant:
 
     def handle_text(self, row, payload, session, settings):
         text = payload["text"]
+        authorized = re.fullmatch(r"授权本次问答[：:\s]+(.+)", text, flags=re.DOTALL)
+        if authorized:
+            question = authorized[1].strip()
+            matches, total = self.lookup(question, request=question)
+            try:
+                self.answer(row, question, question, matches, settings, authorized_once=True)
+                return "qa_with_citations", None, False, False
+            except ApiError:
+                asset = self.deliver_search(row, question, matches, total, settings, fallback=True)
+                return "search_and_send", asset, False, True
         intent, argument = command(text)
         if intent == "save_note":
             if settings["save_text_as_note"]:

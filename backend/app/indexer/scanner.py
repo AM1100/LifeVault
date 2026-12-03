@@ -8,17 +8,24 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 
 from app.ai.embedding_jobs import queue_new_embeddings
 from app.ai.organize_jobs import queue_inbox
 from app.automation.events import asset_facts, publish_for_job
 from app.core.errors import ApiError
 from app.core.path_guard import DIRECTORY_FLAGS, parent_fd
-from app.core.source_mount import EMPTY_ROOT_ERROR, MountProblem, access_problem, source_mount
+from app.core.source_mount import (
+    EMPTY_ROOT_ERROR,
+    MountProblem,
+    access_problem,
+    mount_identity,
+    source_mount,
+)
 from app.database.engine import new_id, utcnow
 from app.extractors.base import Extraction
 from app.extractors.formats import asset_type, extractor_for
+from app.inbox.state import transition
 from app.models.tables import assets, data_sources, inbox_items, index_jobs
 from app.repositories import sources
 from app.repositories.assets import put_indexed_asset, remove_assets, utf8_filename
@@ -118,6 +125,10 @@ class Scanner:
             root,
             mounted,
         ):
+            if source["expected_device_id"] and source["expected_device_id"] != mount_identity(
+                mounted
+            ):
+                raise MountProblem("unmounted", "The source device has changed.")
             try:
                 files, obscured = self.guard.walk(root, patterns, check_cancel)
             except (ApiError, OSError) as exc:
@@ -327,8 +338,8 @@ class Scanner:
                     .where(
                         inbox_items.c.source_id == job["source_id"],
                         inbox_items.c.relative_path == relative,
-                        inbox_items.c.asset_id.is_(None),
-                        inbox_items.c.status == "RECEIVED",
+                        or_(inbox_items.c.asset_id.is_(None), inbox_items.c.asset_id == asset_id),
+                        inbox_items.c.status.in_(("RECEIVED", "PROCESSING")),
                     )
                     .order_by(inbox_items.c.created_at.desc())
                     .limit(1)
@@ -338,6 +349,12 @@ class Scanner:
                         update(inbox_items)
                         .where(inbox_items.c.id == receipt.id)
                         .values(asset_id=asset_id, sha256=digest or None, updated_at=now)
+                    )
+                    transition(
+                        conn,
+                        asset_id,
+                        "PENDING_REVIEW" if status == "indexed" else "FAILED",
+                        error=None if status == "indexed" else "INBOX_INDEX_FAILED",
                     )
                 if status == "indexed":
                     facts = asset_facts(conn, asset_id)

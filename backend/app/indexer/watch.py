@@ -11,6 +11,7 @@ from watchdog.events import FileSystemEventHandler
 from watchdog.observers.polling import PollingObserverVFS
 
 from app.core.errors import ApiError
+from app.indexer.local_inbox import receive_local
 from app.models.tables import data_sources
 from app.repositories import jobs, sources
 
@@ -36,10 +37,12 @@ class Handler(FileSystemEventHandler):
 
 
 class WatchManager:
-    def __init__(self, db, guard, runner):
+    def __init__(self, db, guard, runner, *, inbox=None, config=None):
         self.db = db
         self.guard = guard
         self.runner = runner
+        self.inbox = inbox
+        self.config = config
         self.stop_signal = Event()
         self.work = Event()
         self.refresh = Event()
@@ -88,6 +91,11 @@ class WatchManager:
                     self.refresh.clear()
                     self.sync()
                     last_refresh = monotonic()
+                    if self.inbox is not None and self.config.local_inbox_dir is not None:
+                        if receive_local(
+                            self.inbox, self.config.local_inbox_dir, self.config.max_bytes
+                        ):
+                            self.runner.notify()
             except Exception:
                 logger.warning("File monitoring could not refresh its watches.")
             self.work.wait(DEBOUNCE)

@@ -106,7 +106,19 @@ class BatchTags(Input):
     action: Literal["add", "remove"]
 
 
+AIDataPolicy = Literal["deny", "metadata_only", "snippet", "explicit_once"]
+
+
 class PreferencesPatch(Patch):
+    ai_daily_bg_l2_limit: Annotated[int, Field(ge=0, le=10000)] | None = None
+    ai_daily_user_l2_limit: Annotated[int, Field(ge=0, le=10000)] | None = None
+    ai_daily_l3_limit: Annotated[int, Field(ge=0, le=1000)] | None = None
+    ai_l2_timeout_s: Annotated[int, Field(ge=1, le=120)] | None = None
+    ai_l3_timeout_s: Annotated[int, Field(ge=1, le=180)] | None = None
+    ai_circuit_failures: Annotated[int, Field(ge=1, le=50)] | None = None
+    ai_circuit_cooldown_s: Annotated[int, Field(ge=1, le=86400)] | None = None
+    ai_data_policy: AIDataPolicy | None = None
+    inbox_max_file_mb: Annotated[int, Field(ge=1, le=4096)] | None = None
     theme: Literal["dark", "light"] | None = None
     default_view_mode: Literal["list", "grid"] | None = None
     exclude_patterns_global: Patterns | None = None
