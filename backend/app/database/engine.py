@@ -2,6 +2,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Condition
 from uuid import uuid4
 
 from alembic import command
@@ -44,7 +45,11 @@ def make_engine(path: Path) -> Engine:
 
 class Database:
     def __init__(self, path: Path):
-        self.engine = make_engine(path)
+        self.path = path.absolute()
+        self.engine = make_engine(self.path)
+        self.condition = Condition()
+        self.active_connections = 0
+        self.maintenance_active = False
 
     def migrate(self) -> None:
         root = Path(__file__).resolve().parents[2]
@@ -55,13 +60,39 @@ class Database:
             connection.exec_driver_sql("SELECT 1 FROM assets_fts LIMIT 1")
 
     @contextmanager
+    def connect_access(self) -> Iterator[None]:
+        with self.condition:
+            self.condition.wait_for(lambda: not self.maintenance_active)
+            self.active_connections += 1
+        try:
+            yield
+        finally:
+            with self.condition:
+                self.active_connections -= 1
+                self.condition.notify_all()
+
+    @contextmanager
+    def maintenance(self) -> Iterator[None]:
+        with self.condition:
+            self.condition.wait_for(lambda: not self.maintenance_active)
+            self.maintenance_active = True
+            self.condition.wait_for(lambda: self.active_connections == 0)
+        try:
+            self.engine.dispose()
+            yield
+        finally:
+            with self.condition:
+                self.maintenance_active = False
+                self.condition.notify_all()
+
+    @contextmanager
     def read(self) -> Iterator[Connection]:
-        with self.engine.connect() as connection:
+        with self.connect_access(), self.engine.connect() as connection:
             connection.exec_driver_sql("BEGIN")
             yield connection
 
     @contextmanager
     def write(self) -> Iterator[Connection]:
-        with self.engine.begin() as connection:
+        with self.connect_access(), self.engine.begin() as connection:
             connection.exec_driver_sql("BEGIN IMMEDIATE")
             yield connection

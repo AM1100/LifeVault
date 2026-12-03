@@ -5,6 +5,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     MetaData,
     Table,
     Text,
@@ -41,6 +42,9 @@ data_sources = Table(
     Column("watch_enabled", Boolean, nullable=False, server_default="0"),
     Column("exclude_patterns_json", Text, nullable=False, server_default="[]"),
     Column("last_scanned_at", DateTime),
+    Column("status", Text, nullable=False, server_default="healthy"),
+    Column("require_sentinel", Boolean, nullable=False, server_default="0"),
+    Column("last_error", Text),
     Column("created_at", DateTime, nullable=False),
     Column("updated_at", DateTime, nullable=False),
 )
@@ -81,6 +85,10 @@ asset_contents = Table(
     Column("segmented_text", Text, nullable=False, server_default=""),
     Column("pages_json", Text),
     Column("char_count", Integer, nullable=False, server_default="0"),
+    Column("text_source", Text, nullable=False, server_default="native"),
+    Column("ocr_status", Text, nullable=False, server_default="none"),
+    Column("ocr_error", Text),
+    Column("ocr_updated_at", DateTime),
     Column("updated_at", DateTime, nullable=False),
 )
 tags = Table(
@@ -103,6 +111,9 @@ index_jobs = Table(
     Column("id", Text, primary_key=True),
     Column("source_id", ForeignKey("data_sources.id", ondelete="CASCADE"), nullable=False),
     Column("mode", Text, nullable=False),
+    Column("job_type", Text, nullable=False, server_default="scan"),
+    Column("priority", Integer, nullable=False, server_default="0"),
+    Column("paused_at", DateTime),
     Column("status", Text, nullable=False),
     Column("total_files", Integer, nullable=False, server_default="0"),
     Column("processed_files", Integer, nullable=False, server_default="0"),
@@ -127,4 +138,64 @@ settings = Table(
     Column("key", Text, primary_key=True),
     Column("value_json", Text, nullable=False),
     Column("updated_at", DateTime, nullable=False),
+)
+
+
+ai_models = Table(
+    "ai_models",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("name", Text, nullable=False),
+    Column("version", Text, nullable=False),
+    Column("model_type", Text, nullable=False),
+    Column("local_path", Text),
+    Column("size_bytes", Integer, nullable=False, server_default="0"),
+    Column("status", Text, nullable=False, server_default="not_downloaded"),
+    Column("enabled", Boolean, nullable=False, server_default="0"),
+    Column("loaded", Boolean, nullable=False, server_default="0"),
+    Column("updated_at", DateTime, nullable=False),
+)
+asset_chunks = Table(
+    "asset_chunks",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("asset_id", ForeignKey("assets.id", ondelete="CASCADE"), nullable=False),
+    Column("chunk_index", Integer, nullable=False),
+    Column("page_number", Integer),
+    Column("text_content", Text, nullable=False),
+    Column("content_hash", Text, nullable=False),
+    Column("created_at", DateTime, nullable=False),
+)
+asset_embeddings = Table(
+    "asset_embeddings",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("asset_id", ForeignKey("assets.id", ondelete="CASCADE"), nullable=False),
+    Column("chunk_id", ForeignKey("asset_chunks.id", ondelete="CASCADE")),
+    Column("model_id", ForeignKey("ai_models.id"), nullable=False),
+    Column("modality", Text, nullable=False),
+    Column("dim", Integer, nullable=False),
+    Column("vector_blob", LargeBinary, nullable=False),
+    Column("content_hash", Text, nullable=False),
+    Column("created_at", DateTime, nullable=False),
+)
+search_history = Table(
+    "search_history",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("query", Text, nullable=False),
+    Column("mode", Text, nullable=False),
+    Column("result_count", Integer, nullable=False),
+    Column("created_at", DateTime, nullable=False),
+)
+backup_records = Table(
+    "backup_records",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("filename", Text, nullable=False, unique=True),
+    Column("size_bytes", Integer, nullable=False),
+    Column("integrity_status", Text, nullable=False),
+    Column("trigger", Text, nullable=False),
+    Column("error_message", Text),
+    Column("created_at", DateTime, nullable=False),
 )

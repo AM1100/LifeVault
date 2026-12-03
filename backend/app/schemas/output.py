@@ -2,7 +2,7 @@ from typing import Literal
 
 from pydantic import BaseModel, JsonValue
 
-from app.schemas.input import Category, JobMode, JobStatus
+from app.schemas.input import Category, JobMode, JobStatus, JobType, SourceStatus
 
 ExtractionStatus = Literal["ok", "no_text_extracted", "failed"]
 
@@ -30,6 +30,9 @@ class DataSource(BaseModel):
     enabled: bool
     watch_enabled: bool
     exclude_patterns: list[str]
+    status: SourceStatus
+    require_sentinel: bool
+    last_error: str | None
     asset_count: int
     last_scanned_at: str | None
     created_at: str
@@ -38,6 +41,20 @@ class DataSource(BaseModel):
 class SourceList(BaseModel):
     items: list[DataSource]
     allowed_roots: list[str]
+
+
+class StorageSourceStatus(BaseModel):
+    source_id: str
+    name: str
+    root_path: str
+    status: SourceStatus
+    require_sentinel: bool
+    last_error: str | None
+    asset_count: int
+    last_scanned_at: str | None
+    total_bytes: int | None
+    used_bytes: int | None
+    free_bytes: int | None
 
 
 class SourceCheck(BaseModel):
@@ -146,6 +163,9 @@ class IndexJob(BaseModel):
     source_id: str
     source_name: str
     mode: JobMode
+    job_type: JobType
+    priority: int
+    paused_at: str | None
     status: JobStatus
     total_files: int
     processed_files: int
@@ -178,3 +198,48 @@ class Settings(BaseModel):
     index_max_workers: int
     upload_enabled: bool
     version: str
+
+
+class DuplicateGroup(BaseModel):
+    sha256: str
+    size_bytes: int
+    count: int
+    reclaimable_bytes: int
+    recommended_keep_id: str
+    assets: list[AssetSummary]
+
+
+class DuplicatesResponse(BaseModel):
+    total_groups: int
+    total_duplicate_files: int
+    reclaimable_bytes: int
+    groups: list[DuplicateGroup]
+
+
+class BackupRecord(BaseModel):
+    id: str
+    filename: str
+    size_bytes: int
+    integrity_status: Literal["ok", "failed"]
+    trigger: Literal["manual", "scheduled"]
+    error_message: str | None
+    created_at: str
+
+
+class RestoreResult(BaseModel):
+    restored: bool
+    pre_restore_backup: BackupRecord
+    safety_backup_id: str
+
+
+class AiModelInfo(BaseModel):
+    id: str
+    name: str
+    version: str
+    model_type: Literal["text_embed", "ocr", "image_embed"]
+    local_path: str | None
+    size_bytes: int
+    status: Literal["not_downloaded", "downloading", "ready", "error"]
+    enabled: bool
+    loaded: bool
+    updated_at: str

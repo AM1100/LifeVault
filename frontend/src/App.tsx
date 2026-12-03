@@ -13,6 +13,9 @@ import { AssetDetailPage } from '@/pages/AssetDetailPage'
 import { TagsPage } from '@/pages/TagsPage'
 import { JobsPage } from '@/pages/JobsPage'
 import { SettingsPage } from '@/pages/SettingsPage'
+import { StoragePage } from '@/pages/StoragePage'
+import { DuplicatesPage } from '@/pages/DuplicatesPage'
+import { OcrPage } from '@/pages/OcrPage'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -47,6 +50,9 @@ function ProtectedRoutes() {
         <Route path="/assets" element={<AssetsPage />} />
         <Route path="/assets/:assetId" element={<AssetDetailPage />} />
         <Route path="/tags" element={<TagsPage />} />
+        <Route path="/duplicates" element={<DuplicatesPage />} />
+        <Route path="/ocr" element={<OcrPage />} />
+        <Route path="/storage" element={<StoragePage />} />
         <Route path="/jobs" element={<JobsPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

@@ -4,7 +4,11 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 Category = Literal["documents", "images", "notes", "code", "other"]
-JobStatus = Literal["pending", "scanning", "parsing", "completed", "failed", "cancelled"]
+JobStatus = Literal["pending", "scanning", "parsing", "paused", "completed", "failed", "cancelled"]
+JobType = Literal["scan", "dedup", "ocr", "embed_text", "embed_image", "reindex"]
+SourceStatus = Literal[
+    "healthy", "unmounted", "inaccessible", "permission_denied", "scanning", "error"
+]
 JobMode = Literal["incremental", "full"]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 Password = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
@@ -42,6 +46,7 @@ class SourceCreate(Input):
     root_path: Annotated[str, StringConstraints(min_length=1, max_length=4096)]
     exclude_patterns: Patterns = Field(default_factory=list)
     watch_enabled: bool = False
+    require_sentinel: bool = False
 
 
 class SourcePatch(Patch):
@@ -49,10 +54,12 @@ class SourcePatch(Patch):
     enabled: bool | None = None
     exclude_patterns: Patterns | None = None
     watch_enabled: bool | None = None
+    require_sentinel: bool | None = None
 
 
 class ScanRequest(Input):
     mode: JobMode = "incremental"
+    job_type: JobType = "scan"
 
 
 class TagCreate(Input):

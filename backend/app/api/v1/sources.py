@@ -38,6 +38,7 @@ def create_source(body: SourceCreate, request: Request):
                 body.name,
                 exclude_patterns=body.exclude_patterns,
                 watch_enabled=body.watch_enabled,
+                require_sentinel=body.require_sentinel,
             )
             result = sources.payload(source, 0)
     except IntegrityError as exc:
@@ -73,7 +74,7 @@ def update_source(source_id: str, body: SourcePatch, request: Request):
                 )
             )
         current = sources.row(conn, source_id)
-        if not current["enabled"] or changed_patterns:
+        if not current["enabled"] or changed_patterns or "require_sentinel" in values:
             sources.cancel_active(conn, source_id)
         if changed_patterns:
             remove_assets(conn, sources.stale_paths(conn, current, state.guard))
@@ -96,8 +97,8 @@ def delete_source(source_id: str, request: Request):
 def scan(source_id: str, body: ScanRequest, request: Request):
     state = runtime(request)
     with state.db.write() as conn:
-        sources.policy(conn, state.guard, sources.row(conn, source_id))
-        job = jobs.queue(conn, source_id, body.mode)
+        sources.require_enabled(sources.row(conn, source_id))
+        job = jobs.queue(conn, source_id, body.mode, job_type=body.job_type)
     state.runner.notify()
     return job
 

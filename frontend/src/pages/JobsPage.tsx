@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { RotateCcw, Square, RefreshCw } from 'lucide-react'
+import { RotateCcw, Square, RefreshCw, Pause, Play } from 'lucide-react'
 import { api } from '@/lib/api'
-import { JOB_STATUS_LABELS, formatDateTime } from '@/lib/format'
+import { JOB_STATUS_LABELS, JOB_TYPE_LABELS, formatDateTime } from '@/lib/format'
 import { useToast } from '@/hooks/useToast'
 import {
   Badge,
@@ -39,6 +39,24 @@ export function JobsPage() {
     onError: (err) => toast(err instanceof Error ? err.message : '重试失败', 'error'),
   })
 
+  const pauseMutation = useMutation({
+    mutationFn: (id: string) => api.jobs.pause(id),
+    onSuccess: () => {
+      toast('任务已暂停', 'info')
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] })
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : '暂停失败', 'error'),
+  })
+
+  const resumeMutation = useMutation({
+    mutationFn: (id: string) => api.jobs.resume(id),
+    onSuccess: () => {
+      toast('任务已恢复排队', 'success')
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] })
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : '恢复失败', 'error'),
+  })
+
   const jobs = jobsQuery.data?.items ?? []
 
   return (
@@ -69,6 +87,7 @@ export function JobsPage() {
           {jobs.map((job) => {
             const pct = job.total_files > 0 ? Math.min(100, Math.round((job.processed_files / job.total_files) * 100)) : job.status === 'completed' ? 100 : 0
             const isActive = ['pending', 'scanning', 'parsing'].includes(job.status)
+            const isPaused = job.status === 'paused'
             const canRetry = ['failed', 'cancelled'].includes(job.status)
 
             return (
@@ -76,6 +95,9 @@ export function JobsPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="font-medium text-[13.5px]">{job.source_name || job.source_id}</span>
+                    {job.job_type && (
+                      <Badge tone="accent">{JOB_TYPE_LABELS[job.job_type] ?? job.job_type}</Badge>
+                    )}
                     <Badge tone={job.mode === 'full' ? 'warning' : 'neutral'}>
                       {job.mode === 'full' ? '全量' : '增量'}
                     </Badge>
@@ -85,9 +107,11 @@ export function JobsPage() {
                           ? 'success'
                           : job.status === 'failed'
                             ? 'danger'
-                            : job.status === 'cancelled'
-                              ? 'neutral'
-                              : 'accent'
+                            : job.status === 'paused'
+                              ? 'warning'
+                              : job.status === 'cancelled'
+                                ? 'neutral'
+                                : 'accent'
                       }
                     >
                       {JOB_STATUS_LABELS[job.status]}
@@ -96,6 +120,16 @@ export function JobsPage() {
 
                   <div className="flex items-center gap-1.5">
                     {isActive && (
+                      <Button size="sm" onClick={() => pauseMutation.mutate(job.id)}>
+                        <Pause className="w-3 h-3" /> 暂停
+                      </Button>
+                    )}
+                    {isPaused && (
+                      <Button size="sm" variant="primary" onClick={() => resumeMutation.mutate(job.id)}>
+                        <Play className="w-3 h-3" /> 恢复
+                      </Button>
+                    )}
+                    {(isActive || isPaused) && (
                       <Button size="sm" variant="danger" onClick={() => cancelMutation.mutate(job.id)}>
                         <Square className="w-3 h-3" /> 取消
                       </Button>

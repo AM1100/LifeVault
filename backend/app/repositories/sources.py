@@ -20,7 +20,15 @@ def row(conn, source_id: str):
     return found
 
 
-def create(conn, root: Path, name: str, *, exclude_patterns=(), watch_enabled: bool = False):
+def create(
+    conn,
+    root: Path,
+    name: str,
+    *,
+    exclude_patterns=(),
+    watch_enabled: bool = False,
+    require_sentinel: bool = False,
+):
     source_id = new_id()
     now = utcnow()
     conn.execute(
@@ -29,6 +37,7 @@ def create(conn, root: Path, name: str, *, exclude_patterns=(), watch_enabled: b
             name=name,
             root_path=str(root),
             watch_enabled=watch_enabled,
+            require_sentinel=require_sentinel,
             exclude_patterns_json=json.dumps(exclude_patterns),
             created_at=now,
             updated_at=now,
@@ -49,7 +58,19 @@ def by_root(conn, root: Path):
 
 def payload(source, asset_count: int) -> dict:
     return {
-        **{key: source[key] for key in ("id", "name", "root_path", "enabled", "watch_enabled")},
+        **{
+            key: source[key]
+            for key in (
+                "id",
+                "name",
+                "root_path",
+                "enabled",
+                "watch_enabled",
+                "status",
+                "require_sentinel",
+                "last_error",
+            )
+        },
         "exclude_patterns": json.loads(source["exclude_patterns_json"]),
         "asset_count": asset_count,
         "last_scanned_at": timestamp(source["last_scanned_at"]),
@@ -84,9 +105,13 @@ def count(conn, source_id: str) -> int:
     )
 
 
-def policy(conn, guard, source):
+def require_enabled(source) -> None:
     if not source["enabled"]:
         raise ApiError(403, "SOURCE_DISABLED", "The data source is disabled.")
+
+
+def policy(conn, guard, source):
+    require_enabled(source)
     root = guard.source(source["root_path"], registered=True)
     return root, patterns(conn, source)
 
@@ -98,7 +123,7 @@ def patterns(conn, source):
 
 
 def cancel_active(conn, source_id: str | None = None):
-    query = update(index_jobs).where(index_jobs.c.status.in_(jobs.ACTIVE))
+    query = update(index_jobs).where(index_jobs.c.status.in_(jobs.CANCELLABLE))
     if source_id is not None:
         query = query.where(index_jobs.c.source_id == source_id)
     conn.execute(query.values(status="cancelled", finished_at=utcnow()))

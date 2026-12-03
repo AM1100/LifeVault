@@ -7,7 +7,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import BinaryIO
 
-from app.core.config import SQLITE_SIDECAR_SUFFIXES, Config
+from app.core.config import SQLITE_SIDECAR_SUFFIXES, Config, overlap
 from app.core.errors import ApiError
 
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -52,6 +52,7 @@ SENSITIVE_FILENAMES = (
     ".pypirc",
     ".lifevault-upload-*.part",
     ".lifevault-delete-*.part",
+    ".lifevault-source",
 )
 
 
@@ -125,6 +126,13 @@ class PathGuard:
         self.lexical_roots = (*self.allowed_roots, *(path for path in roots if not sensitive(path)))
         self.state_root = config.data_dir.resolve() if config.data_dir else None
         self.cache_root = config.thumbnail_dir.resolve()
+        self.managed_roots = (config.backup_dir, config.models_dir)
+        if any(
+            root.is_relative_to(managed)
+            for root in self.allowed_roots
+            for managed in self.managed_roots
+        ):
+            raise ValueError("Backup and model directories must be separate from source roots.")
         db_path = config.db_path.resolve()
         self.private_paths = {Path(f"{db_path}{suffix}") for suffix in SQLITE_SIDECAR_SUFFIXES}
         if any(root.is_relative_to(self.cache_root) for root in self.allowed_roots):
@@ -135,6 +143,7 @@ class PathGuard:
             self.cache_root.is_relative_to(root)
             or root.is_relative_to(self.cache_root)
             or any(path.is_relative_to(root) for path in self.private_paths)
+            or any(overlap(root, path) for path in self.managed_roots)
             or (
                 self.upload_root is not None
                 and root != self.upload_root
@@ -173,6 +182,7 @@ class PathGuard:
             sensitive(path)
             or path in self.private_paths
             or path.is_relative_to(self.cache_root)
+            or any(path.is_relative_to(root) for root in self.managed_roots)
             or (
                 self.state_root is not None
                 and path.is_relative_to(self.state_root)

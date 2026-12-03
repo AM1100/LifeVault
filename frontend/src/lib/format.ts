@@ -50,10 +50,29 @@ export const CATEGORY_LABELS: Record<AssetCategory, string> = {
 export const JOB_STATUS_LABELS: Record<JobStatus, string> = {
   pending: '等待中',
   scanning: '扫描中',
-  parsing: '解析中',
+  parsing: '处理中',
+  paused: '已暂停',
   completed: '已完成',
   failed: '已失败',
   cancelled: '已取消',
+}
+
+export const JOB_TYPE_LABELS: Record<string, string> = {
+  scan: '文件扫描',
+  dedup: '重复检测',
+  ocr: 'OCR 识别',
+  embed_text: '文本向量',
+  embed_image: '图片向量',
+  reindex: '索引重建',
+}
+
+export const SOURCE_STATUS_LABELS: Record<string, string> = {
+  healthy: '正常',
+  unmounted: '未挂载',
+  inaccessible: '不可访问',
+  permission_denied: '权限不足',
+  scanning: '扫描中',
+  error: '索引异常',
 }
 
 export interface SnippetPart {
